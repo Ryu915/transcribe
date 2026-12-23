@@ -3,8 +3,16 @@ import os
 import tempfile
 import mlx_whisper
 from fastapi import FastAPI, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 
