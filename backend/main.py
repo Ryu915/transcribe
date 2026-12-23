@@ -2,8 +2,10 @@
 import os
 import tempfile
 import mlx_whisper
-from fastapi import FastAPI, UploadFile
+from fastapi import FastAPI, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+import db
+import llm
 
 app = FastAPI()
 
@@ -13,6 +15,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+db.init_db() # Create table in db
 
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 
@@ -44,7 +48,38 @@ def transcribe(file: UploadFile):
             }
         )
 
+    meeting_id = db.save_meeting(file.filename, result["text"], segments)
+
     return {
+        "id": meeting_id,
+        "title": file.filename,
         "text": result["text"],
         "segments": segments
     }
+
+@app.get("/meetings/{meeting_id}")
+def get_meeting(meeting_id: int):
+    meeting = db.get_meeting(meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    return {
+        "id": meeting["id"],
+        "title": meeting["title"],
+        "text": meeting["transcript"],
+        "segments": meeting["segments"],
+        "summary": db.get_latest_summary(meeting_id),
+    }
+
+@app.get("/meetings")
+def get_meetings():
+    return db.list_meetings()
+
+@app.post("/meetings/{meeting_id}/summary")
+def create_summary(meeting_id: int):
+    meeting = db.get_meeting(meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+
+    content = llm.generate_mom(meeting["transcript"])
+    db.save_summary(meeting_id, llm.LOCAL_MODEL, content)
+    return db.get_latest_summary(meeting_id)
