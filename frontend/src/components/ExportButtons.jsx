@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { downloadFromServer, saveBlob } from "../api";
+import { useToast } from "../toast";
 
 // "Word" and "Markdown" download buttons for the summary or the MOM.
 // kind is "summary" or "mom"; content is the Markdown the AI wrote.
-function ExportButtons({ meetingId, meetingTitle, kind, content, onError }) {
+function ExportButtons({ meetingId, meetingTitle, kind, content }) {
+  const toast = useToast();
   const [downloading, setDownloading] = useState(false);
   const label = kind === "mom" ? "MOM" : "Summary";
   const baseName = `${fileSafe(meetingTitle)} - ${label}`;
@@ -13,8 +15,9 @@ function ExportButtons({ meetingId, meetingTitle, kind, content, onError }) {
     try {
       // The backend builds the .docx from the latest saved version
       await downloadFromServer(`/meetings/${meetingId}/${kind}.docx`, `${baseName}.docx`);
+      toast.success(`Downloaded "${baseName}.docx"`);
     } catch (err) {
-      onError(err.message);
+      toast.error(err.message);
     } finally {
       setDownloading(false);
     }
@@ -23,6 +26,7 @@ function ExportButtons({ meetingId, meetingTitle, kind, content, onError }) {
   function downloadMarkdown() {
     // Markdown is just text, so the browser can make this file by itself
     saveBlob(new Blob([content], { type: "text/markdown" }), `${baseName}.md`);
+    toast.success(`Downloaded "${baseName}.md"`);
   }
 
   return (
@@ -41,6 +45,7 @@ function fileSafe(title) {
   return (
     title
       .replace(/\.(webm|wav|mp3|m4a|mp4|aiff?|ogg|flac|mov)$/i, "")
+      .replace(/\s*:\s*/g, " - ") // "Website Redesign: Pricing" -> "Website Redesign - Pricing"
       .replace(/[/\\:*?"<>|]/g, "-")
       .trim() || "Meeting"
   );

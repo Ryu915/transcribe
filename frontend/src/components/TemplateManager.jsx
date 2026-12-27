@@ -1,33 +1,36 @@
 import { useState } from "react";
 import { deleteJson, postJson, putJson } from "../api";
+import { useToast } from "../toast";
 import Panel from "./Panel";
 
 // Lets you paste in an example MOM, save it as a named format, edit it and delete it.
 // "templates" and "onChange" come from App: App owns the list, this panel edits it.
 function TemplateManager({ templates, onChange }) {
+  const toast = useToast();
   const [editingId, setEditingId] = useState(null); // which format is open for editing
-  const [error, setError] = useState("");
 
   async function handleAdd(name, content) {
     await postJson("/templates", { name, content });
     onChange(); // tell App to reload the list
+    toast.success(`Saved format "${name.trim()}"`);
   }
 
   async function handleEdit(id, name, content) {
     await putJson(`/templates/${id}`, { name, content });
     setEditingId(null);
     onChange();
+    toast.success(`Updated format "${name.trim()}"`);
   }
 
   async function handleDelete(id) {
     if (!window.confirm("Delete this MOM format?")) return;
-    setError("");
     try {
       await deleteJson(`/templates/${id}`);
       if (editingId === id) setEditingId(null);
       onChange();
+      toast.success("Format deleted");
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     }
   }
 
@@ -63,8 +66,6 @@ function TemplateManager({ templates, onChange }) {
         <summary>+ Add a new format</summary>
         <TemplateForm saveLabel="Save format" clearAfterSave onSave={handleAdd} />
       </details>
-
-      {error && <p className="error-text">{error}</p>}
     </Panel>
   );
 }

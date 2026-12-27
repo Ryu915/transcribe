@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { useToast } from "../toast";
 
 // Records a live meeting: your microphone + the audio of the meeting's browser tab.
 // They go into ONE stereo file: LEFT channel = your mic, RIGHT channel = everyone else.
 // Keeping them apart is what lets the backend label lines "<your name>" vs "Others".
 // When you stop, it hands the file to onRecorded.
-function Recorder({ onRecorded, disabled }) {
+// onStatusChange("recording" | "paused" | null) lets the sidebar show that a recording is running.
+function Recorder({ onRecorded, onStatusChange, disabled }) {
+  const toast = useToast();
   const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [includeTab, setIncludeTab] = useState(true);
-  const [error, setError] = useState("");
   // Remembered in the browser (localStorage), so you only type it once
   const [myName, setMyName] = useState(() => localStorage.getItem("myName") || "");
 
@@ -34,7 +37,6 @@ function Recorder({ onRecorded, disabled }) {
   }, [recording]);
 
   async function start() {
-    setError("");
     try {
       // 1. Your microphone
       const mic = await navigator.mediaDevices.getUserMedia({
@@ -103,16 +105,37 @@ function Recorder({ onRecorded, disabled }) {
 
       recorder.start(1000);
       setSeconds(0);
-      timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+      startTimer();
       setRecording(true);
+      onStatusChange("recording");
     } catch (err) {
       cleanup();
-      setError(
+      toast.error(
         err.name === "NotAllowedError"
           ? "Recording was cancelled or permission was denied."
           : err.message
       );
     }
+  }
+
+  function startTimer() {
+    timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+  }
+
+  // Pause: the recorder keeps the file open but adds nothing to it until you resume.
+  // The paused stretch is simply left out, so the transcript's times skip over it.
+  function pause() {
+    recorderRef.current?.pause();
+    clearInterval(timerRef.current);
+    setPaused(true);
+    onStatusChange("paused");
+  }
+
+  function resume() {
+    recorderRef.current?.resume();
+    startTimer();
+    setPaused(false);
+    onStatusChange("recording");
   }
 
   function stop() {
@@ -131,12 +154,25 @@ function Recorder({ onRecorded, disabled }) {
     audioContextRef.current = null;
     recorderRef.current = null;
     setRecording(false);
+    setPaused(false);
+    onStatusChange(null);
   }
 
   if (recording) {
     return (
-      <div>
-        <span className="recording-indicator">● Recording {formatDuration(seconds)}</span>{" "}
+      <div className="recorder-controls">
+        {paused ? (
+          <span className="recording-indicator paused">❚❚ Paused {formatDuration(seconds)}</span>
+        ) : (
+          <span className="recording-indicator">● Recording {formatDuration(seconds)}</span>
+        )}
+        {paused ? (
+          <button onClick={resume}>Resume</button>
+        ) : (
+          <button onClick={pause} title="Stop recording for a moment, e.g. during a break">
+            Pause
+          </button>
+        )}
         <button onClick={stop}>Stop and transcribe</button>
       </div>
     );
@@ -159,7 +195,6 @@ function Recorder({ onRecorded, disabled }) {
         />{" "}
         Include meeting tab audio (untick for in-person meetings)
       </label>
-      {error && <p className="error-text">{error}</p>}
     </div>
   );
 }

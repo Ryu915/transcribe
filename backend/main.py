@@ -158,6 +158,15 @@ def pick_model(requested):
 class SummaryRequest(BaseModel):
     model: str | None = None
 
+def ensure_has_speech(meeting):
+    """An empty transcript would make the AI write nonsense ("Please provide the transcript")."""
+    if not meeting["transcript"].strip():
+        raise HTTPException(
+            status_code=400,
+            detail="No speech was found in this meeting, so there's nothing to write up. Was the microphone muted?",
+        )
+
+
 def ensure_meeting_still_exists(meeting_id):
     """The AI takes a while. If the meeting was deleted meanwhile, don't save the result."""
     if db.get_meeting(meeting_id) is None:
@@ -169,6 +178,7 @@ def create_summary(meeting_id: int, request: SummaryRequest | None = None):
     meeting = db.get_meeting(meeting_id)
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting not found")
+    ensure_has_speech(meeting)
     model = pick_model(request.model if request else None)
 
     content = llm.generate_summary(model, meeting["transcript"])
@@ -224,6 +234,7 @@ def create_mom(meeting_id: int, request: MomRequest):
     template = db.get_template(request.template_id)
     if template is None:
         raise HTTPException(status_code=404, detail="MOM format not found")
+    ensure_has_speech(meeting)
 
     model = pick_model(request.model)
 

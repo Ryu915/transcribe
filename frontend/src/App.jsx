@@ -9,9 +9,16 @@ import ModelPicker from "./components/ModelPicker";
 import Panel from "./components/Panel";
 import Recorder from "./components/Recorder";
 import TemplateManager from "./components/TemplateManager";
+import ThemePicker from "./components/ThemePicker";
 import TranscribeProgress from "./components/TranscribeProgress";
+import { useToast } from "./toast";
 
 function App() {
+  const toast = useToast();
+
+  // Which page the right-hand side shows: "new" (record / upload), "formats" or "meeting"
+  const [view, setView] = useState("new");
+
   const [file, setFile] = useState(null);
   const [meetings, setMeetings] = useState([]);
   const [templates, setTemplates] = useState([]);
@@ -31,11 +38,11 @@ function App() {
 
   // What's in progress. We store WHICH meeting is being worked on (not just true/false),
   // so "Writing summary..." only shows on that meeting, not on one you opened meanwhile.
+  const [recordingStatus, setRecordingStatus] = useState(null); // "recording" | "paused" | null
   const [transcribing, setTranscribing] = useState(false);
   const [transcribeProgress, setTranscribeProgress] = useState(null); // { stage, fraction, elapsed }
   const [summarizingId, setSummarizingId] = useState(null);
   const [momGeneratingId, setMomGeneratingId] = useState(null);
-  const [error, setError] = useState("");
 
   // The id of the meeting on screen right now. A ref (not state) because the slow
   // AI calls need to check its CURRENT value when they finish, not the value from
@@ -49,14 +56,14 @@ function App() {
   const summarizing = transcript && summarizingId === transcript.id;
   const generatingMom = transcript && momGeneratingId === transcript.id;
 
-  // Load meetings and MOM formats once, when the page first opens
+  // Load meetings, MOM formats and models once, when the page first opens
   useEffect(() => {
     getJson("/meetings")
       .then((data) => setMeetings(data))
-      .catch((err) => setError(err.message));
+      .catch((err) => toast.error(err.message));
     getJson("/templates")
       .then((data) => setTemplates(data))
-      .catch((err) => setError(err.message));
+      .catch((err) => toast.error(err.message));
     getJson("/models")
       .then((data) => {
         setModels(data.models);
@@ -64,8 +71,8 @@ function App() {
         const ids = data.models.map((m) => m.id);
         if (!ids.includes(modelRef.current)) chooseModel(data.default ?? "");
       })
-      .catch((err) => setError(err.message));
-  }, []);
+      .catch((err) => toast.error(err.message));
+  }, [toast]);
 
   function chooseModel(id) {
     setSelectedModel(id);
@@ -82,7 +89,7 @@ function App() {
     try {
       setMeetings(await getJson("/meetings"));
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     }
   }
 
@@ -100,14 +107,14 @@ function App() {
     setTranscript(meeting);
     setSummary(meeting.summary ?? null);
     setMom(meeting.mom ?? null);
+    setView("meeting");
   }
 
   async function openMeeting(id) {
-    setError("");
     try {
       showMeeting(await getJson(`/meetings/${id}`));
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     }
   }
 
@@ -127,7 +134,10 @@ function App() {
       model: modelForRequest(),
       force,
     });
-    if (result.changed) handleRenamed({ id: meetingId, title: result.title });
+    if (result.changed) {
+      handleRenamed({ id: meetingId, title: result.title });
+      toast.success(`Named "${result.title}"`);
+    }
   }
 
   function handleDeleted(id) {
@@ -136,6 +146,7 @@ function App() {
       setTranscript(null);
       setSummary(null);
       setMom(null);
+      setView("new");
     }
     loadMeetings();
   }
@@ -146,7 +157,6 @@ function App() {
   async function transcribeFile(fileToSend, fields = {}) {
     setTranscribing(true);
     setTranscribeProgress(null);
-    setError("");
 
     // A random id for this transcription. While the upload request is busy, we ask
     // the backend "how far along is <id>?" every second, on a separate request.
@@ -166,31 +176,36 @@ function App() {
       meeting = await postFile("/transcribe", fileToSend, { ...fields, job_id: jobId });
       showMeeting(meeting);
       loadMeetings(); // refresh the list so the new meeting shows up
+      if (meeting.segments.length > 0) {
+        toast.success("Transcribed. Writing the summary now");
+      } else {
+        toast.error("No speech was found in this recording. Was the microphone muted?");
+      }
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     } finally {
       polling = false;
       clearInterval(timer);
       setTranscribing(false);
     }
 
-    if (meeting) {
+    if (meeting && meeting.segments.length > 0) {
       generateSummary(meeting.id);
     }
   }
 
   async function generateSummary(meetingId) {
     setSummarizingId(meetingId);
-    setError("");
     try {
       const data = await postJson(`/meetings/${meetingId}/summary`, { model: modelForRequest() });
       // Only show it if that meeting is still the one on screen
       if (openMeetingIdRef.current === meetingId) setSummary(data);
+      toast.success("Summary ready");
       // Then name the meeting from the summary. A failure here isn't worth an error
-      // banner: the meeting just keeps its current name.
+      // message: the meeting just keeps its current name.
       autoName(meetingId, false).catch(() => {});
     } catch (err) {
-      if (openMeetingIdRef.current === meetingId) setError(err.message);
+      toast.error(err.message);
     } finally {
       setSummarizingId((current) => (current === meetingId ? null : current));
     }
@@ -199,179 +214,234 @@ function App() {
   async function generateMom() {
     const meetingId = transcript.id;
     setMomGeneratingId(meetingId);
-    setError("");
     try {
       const data = await postJson(`/meetings/${meetingId}/mom`, {
         template_id: Number(selectedTemplateId),
         model: modelForRequest(),
       });
       if (openMeetingIdRef.current === meetingId) setMom(data);
+      toast.success("MOM ready");
     } catch (err) {
-      if (openMeetingIdRef.current === meetingId) setError(err.message);
+      toast.error(err.message);
     } finally {
       setMomGeneratingId((current) => (current === meetingId ? null : current));
     }
   }
 
+  // What the "New meeting" item in the sidebar says is going on, if anything
+  let newMeetingStatus = null;
+  if (recordingStatus === "recording") newMeetingStatus = <span className="live">● rec</span>;
+  if (recordingStatus === "paused") newMeetingStatus = <span className="muted">❚❚ paused</span>;
+  if (transcribing) {
+    const percent = Math.round((transcribeProgress?.fraction ?? 0) * 100);
+    newMeetingStatus = <span className="muted">{percent}%</span>;
+  }
+
   return (
-    <main className="app">
+    <div className="app">
       <header className="topbar">
         <h1 className="logo">
-          <span className="logo-mark">◉</span> meeting transcriber
+          <span className="logo-mark">◉</span> Meeting Transcriber
         </h1>
-        <ModelPicker models={models} value={selectedModel} onChange={chooseModel} />
+        <div className="topbar-controls">
+          <ModelPicker models={models} value={selectedModel} onChange={chooseModel} />
+          <ThemePicker />
+        </div>
       </header>
 
-      {error && <p className="error">{error}</p>}
-
-      <Panel title="New meeting" accent="#ca4754">
-        <h3>Record live</h3>
-        <Recorder onRecorded={transcribeFile} disabled={transcribing} />
-
-        <h3>Or upload a recording</h3>
-        <input
-          type="file"
-          accept="audio/*,video/*"
-          onChange={(e) => setFile(e.target.files[0])}
-        />{" "}
-        <button onClick={() => transcribeFile(file)} disabled={!file || transcribing}>
-          {transcribing ? "Transcribing..." : "Transcribe"}
-        </button>
-        {transcribing && <TranscribeProgress progress={transcribeProgress} />}
-      </Panel>
-
-      <Panel title="Past meetings">
-        {meetings.length === 0 ? (
-          <p>No meetings yet.</p>
-        ) : (
-          <ul className="meeting-list">
-            {meetings.map((m) => (
-              <li
-                key={m.id}
-                onClick={() => openMeeting(m.id)}
-                className={transcript?.id === m.id ? "selected" : ""}
-              >
-                {m.title} <span className="muted">· {formatDateTime(m.created_at)}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
-
-      <TemplateManager templates={templates} onChange={loadTemplates} />
-
-      {transcript && (
-        <>
-          <MeetingHeader
-            key={transcript.id}
-            meeting={transcript}
-            dateText={formatDateTime(transcript.created_at)}
-            onRenamed={handleRenamed}
-            onAutoName={() => autoName(transcript.id, true)}
-            canAutoName={Boolean(summary) && !summarizing}
-            onDeleted={handleDeleted}
-          />
-
-          <Panel
-            title="Summary"
-            accent="#7fa7d9"
-            actions={
-              summary &&
-              !summarizing && (
-                <>
-                  <CopyButton contentRef={summaryRef} text={summary.content} />
-                  <ExportButtons
-                    meetingId={transcript.id}
-                    meetingTitle={transcript.title}
-                    kind="summary"
-                    content={summary.content}
-                    onError={setError}
-                  />
-                </>
-              )
-            }
-          >
-            {summarizing && <p>Writing summary...</p>}
-            {summary && !summarizing && (
-              <>
-                <div ref={summaryRef} className="markdown">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary.content}</ReactMarkdown>
-                </div>
-                <p className="muted"><small>Written by {summary.model}</small></p>
-              </>
-            )}
-            <button onClick={() => generateSummary(transcript.id)} disabled={summarizing}>
-              {summary ? "Regenerate summary" : "Generate summary"}
+      <div className="layout">
+        {/* ---------- Left: where to go ---------- */}
+        <aside className="sidebar">
+          <nav>
+            <button
+              className={`nav-item ${view === "new" ? "active" : ""}`}
+              onClick={() => setView("new")}
+            >
+              <span>+ New meeting</span>
+              {newMeetingStatus}
             </button>
-          </Panel>
+            <button
+              className={`nav-item ${view === "formats" ? "active" : ""}`}
+              onClick={() => setView("formats")}
+            >
+              <span>MOM formats</span>
+              <span className="muted">{templates.length}</span>
+            </button>
+          </nav>
 
-          <Panel
-            title="Minutes of Meeting"
-            accent="#8cbf7f"
-            actions={
-              mom &&
-              !generatingMom && (
-                <>
-                  <CopyButton contentRef={momRef} text={mom.content} />
-                  <ExportButtons
-                    meetingId={transcript.id}
-                    meetingTitle={transcript.title}
-                    kind="mom"
-                    content={mom.content}
-                    onError={setError}
-                  />
-                </>
-              )
-            }
-          >
-            {templates.length === 0 ? (
-              <p>Add a MOM format in the "MOM formats" panel above, then generate the MOM here.</p>
-            ) : (
-              <p>
-                <select
-                  value={selectedTemplateId}
-                  onChange={(e) => setSelectedTemplateId(e.target.value)}
-                >
-                  <option value="">Choose a MOM format...</option>
-                  {templates.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>{" "}
-                <button onClick={generateMom} disabled={!selectedTemplateId || generatingMom}>
-                  {generatingMom ? "Writing MOM..." : "Generate MOM"}
-                </button>
-              </p>
-            )}
-            {mom && !generatingMom && (
-              <>
-                <div ref={momRef} className="markdown">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{mom.content}</ReactMarkdown>
-                </div>
-                <p className="muted">
-                  <small>
-                    Format: {mom.template_name ?? "deleted format"} · Written by {mom.model}
-                  </small>
-                </p>
-              </>
-            )}
-          </Panel>
+          <h2 className="sidebar-heading">meetings</h2>
+          {meetings.length === 0 ? (
+            <p className="muted sidebar-empty">No meetings yet.</p>
+          ) : (
+            <ul className="meeting-list">
+              {meetings.map((m) => (
+                <li key={m.id}>
+                  <button
+                    className={view === "meeting" && transcript?.id === m.id ? "selected" : ""}
+                    onClick={() => openMeeting(m.id)}
+                  >
+                    <span className="meeting-list-title">{m.title}</span>
+                    <span className="meeting-list-date">{formatDateTime(m.created_at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
 
-          <Panel title="Transcript" accent="#646669">
-            {transcript.segments.map((s, i) => (
-              <p key={i} className="segment">
-                <span className="time">{formatTime(s.start)}</span>
-                {s.speaker && (
-                  <span className={`speaker ${s.speaker === "Others" ? "others" : "me"}`}>
-                    {s.speaker}
-                  </span>
+        {/* ---------- Right: the page you picked ---------- */}
+        <main className="content">
+          {/* Hidden rather than removed when you look at something else, so a
+              recording keeps going while you browse your other meetings */}
+          <div hidden={view !== "new"}>
+            <Panel title="Record live" accent="#ca4754">
+              <Recorder
+                onRecorded={transcribeFile}
+                onStatusChange={setRecordingStatus}
+                disabled={transcribing}
+              />
+            </Panel>
+
+            <Panel title="Or upload a recording" accent="#ca4754">
+              <input
+                type="file"
+                accept="audio/*,video/*"
+                onChange={(e) => setFile(e.target.files[0])}
+              />{" "}
+              <button onClick={() => transcribeFile(file)} disabled={!file || transcribing}>
+                {transcribing ? "Transcribing..." : "Transcribe"}
+              </button>
+            </Panel>
+
+            {transcribing && (
+              <Panel title="Transcribing" accent="#ca4754">
+                <TranscribeProgress progress={transcribeProgress} />
+              </Panel>
+            )}
+          </div>
+
+          {view === "formats" && <TemplateManager templates={templates} onChange={loadTemplates} />}
+
+          {view === "meeting" && transcript && (
+            <>
+              <MeetingHeader
+                key={transcript.id}
+                meeting={transcript}
+                dateText={formatDateTime(transcript.created_at)}
+                onRenamed={handleRenamed}
+                onAutoName={() => autoName(transcript.id, true)}
+                canAutoName={Boolean(summary) && !summarizing}
+                onDeleted={handleDeleted}
+              />
+
+              <Panel
+                title="Summary"
+                accent="#7fa7d9"
+                collapseKey="summary"
+                actions={
+                  summary &&
+                  !summarizing && (
+                    <>
+                      <CopyButton contentRef={summaryRef} text={summary.content} />
+                      <ExportButtons
+                        meetingId={transcript.id}
+                        meetingTitle={transcript.title}
+                        kind="summary"
+                        content={summary.content}
+                      />
+                    </>
+                  )
+                }
+              >
+                {summarizing && <p>Writing summary...</p>}
+                {summary && !summarizing && (
+                  <>
+                    <div ref={summaryRef} className="markdown">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary.content}</ReactMarkdown>
+                    </div>
+                    <p className="muted"><small>Written by {summary.model}</small></p>
+                  </>
                 )}
-                {s.text}
-              </p>
-            ))}
-          </Panel>
-        </>
-      )}
-    </main>
+                <button onClick={() => generateSummary(transcript.id)} disabled={summarizing}>
+                  {summary ? "Regenerate summary" : "Generate summary"}
+                </button>
+              </Panel>
+
+              <Panel
+                title="Minutes of Meeting"
+                accent="#8cbf7f"
+                collapseKey="mom"
+                actions={
+                  mom &&
+                  !generatingMom && (
+                    <>
+                      <CopyButton contentRef={momRef} text={mom.content} />
+                      <ExportButtons
+                        meetingId={transcript.id}
+                        meetingTitle={transcript.title}
+                        kind="mom"
+                        content={mom.content}
+                      />
+                    </>
+                  )
+                }
+              >
+                {templates.length === 0 ? (
+                  <p>
+                    No MOM formats yet.{" "}
+                    <button onClick={() => setView("formats")}>Add a MOM format</button>
+                  </p>
+                ) : (
+                  <p>
+                    <select
+                      value={selectedTemplateId}
+                      onChange={(e) => setSelectedTemplateId(e.target.value)}
+                    >
+                      <option value="">Choose a MOM format...</option>
+                      {templates.map((t) => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>{" "}
+                    <button onClick={generateMom} disabled={!selectedTemplateId || generatingMom}>
+                      {generatingMom ? "Writing MOM..." : "Generate MOM"}
+                    </button>
+                  </p>
+                )}
+                {mom && !generatingMom && (
+                  <>
+                    <div ref={momRef} className="markdown">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{mom.content}</ReactMarkdown>
+                    </div>
+                    <p className="muted">
+                      <small>
+                        Format: {mom.template_name ?? "deleted format"} · Written by {mom.model}
+                      </small>
+                    </p>
+                  </>
+                )}
+              </Panel>
+
+              <Panel title="Transcript" accent="#646669" collapseKey="transcript">
+                {transcript.segments.length === 0 && (
+                  <p className="muted">No speech was found in this recording.</p>
+                )}
+                {transcript.segments.map((s, i) => (
+                  <p key={i} className="segment">
+                    <span className="time">{formatTime(s.start)}</span>
+                    {s.speaker && (
+                      <span className={`speaker ${s.speaker === "Others" ? "others" : "me"}`}>
+                        {s.speaker}
+                      </span>
+                    )}
+                    {s.text}
+                  </p>
+                ))}
+              </Panel>
+            </>
+          )}
+        </main>
+      </div>
+    </div>
   );
 }
 

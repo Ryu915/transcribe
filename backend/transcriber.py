@@ -86,6 +86,12 @@ def transcribe_audio(audio_path, speaker=None, skip_silence=False, on_progress=N
         start = words[0]["start"] if words else s["start"]
         end = words[-1]["end"] if words else s["end"]
         segments.append({"start": start, "end": end, "text": text, "speaker": speaker})
+
+    # If EVERYTHING Whisper "heard" is one of its silence phrases, nobody actually spoke
+    # (muted mic, silent file). A real "Thank you." in a real meeting is kept, because
+    # then there's other speech around it.
+    if all(s["text"].lower() in SILENCE_HALLUCINATIONS for s in segments):
+        return []
     return segments
 
 

@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { useToast } from "../toast";
 
 // Copies formatted content, so headings and tables survive when pasted into
 // Gmail, Outlook, Google Docs or Word. Apps that only take plain text get the Markdown.
 //   contentRef: points at the element showing the formatted content
 //   text:       the plain Markdown version
 function CopyButton({ contentRef, text }) {
+  const toast = useToast();
   const [copied, setCopied] = useState(false);
 
   async function handleCopy() {
@@ -23,8 +25,9 @@ function CopyButton({ contentRef, text }) {
       }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+      toast.success("Copied. Paste it into Gmail, Docs or Word");
     } catch {
-      alert("Couldn't copy. Your browser may have blocked clipboard access.");
+      toast.error("Couldn't copy. Your browser may have blocked clipboard access.");
     }
   }
 

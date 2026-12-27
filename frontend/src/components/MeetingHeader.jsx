@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { deleteJson, patchJson } from "../api";
+import { useToast } from "../toast";
 
 // The open meeting's title and date, with Rename and Delete.
 //   onRenamed(meeting): called with the updated meeting after a rename
@@ -7,15 +8,14 @@ import { deleteJson, patchJson } from "../api";
 //   canAutoName:        false until there's a summary to make the name from
 //   onDeleted(id):      called after the meeting is deleted
 function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, onDeleted }) {
+  const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [naming, setNaming] = useState(false);
-  const [error, setError] = useState("");
 
   function startEditing() {
     setTitle(meeting.title);
-    setError("");
     setEditing(true);
   }
 
@@ -25,13 +25,13 @@ function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, 
       return;
     }
     setBusy(true);
-    setError("");
     try {
       const updated = await patchJson(`/meetings/${meeting.id}`, { title });
       onRenamed(updated);
       setEditing(false);
+      toast.success("Renamed");
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     } finally {
       setBusy(false);
     }
@@ -46,11 +46,10 @@ function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, 
   async function handleAutoName() {
     setBusy(true);
     setNaming(true);
-    setError("");
     try {
       await onAutoName();
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     } finally {
       setBusy(false);
       setNaming(false);
@@ -63,12 +62,12 @@ function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, 
     );
     if (!sure) return;
     setBusy(true);
-    setError("");
     try {
       await deleteJson(`/meetings/${meeting.id}`);
       onDeleted(meeting.id);
+      toast.success(`Deleted "${meeting.title}"`);
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
       setBusy(false);
     }
   }
@@ -91,7 +90,8 @@ function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, 
       ) : (
         <div className="meeting-header-row">
           <h2 className="meeting-title">
-            {meeting.title} <span className="muted">· {dateText}</span>
+            {meeting.title}
+            <span className="meeting-date">{dateText}</span>
           </h2>
           <button
             onClick={handleAutoName}
@@ -104,7 +104,6 @@ function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, 
           <button className="danger" onClick={handleDelete} disabled={busy}>Delete</button>
         </div>
       )}
-      {error && <p className="error">{error}</p>}
     </div>
   );
 }
