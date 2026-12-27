@@ -1,22 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { getJson, postFile, postJson } from "./api";
-import CopyButton from "./components/CopyButton";
-import ExportButtons from "./components/ExportButtons";
+import DocPanel from "./components/DocPanel";
 import MeetingHeader from "./components/MeetingHeader";
 import ModelPicker from "./components/ModelPicker";
 import Panel from "./components/Panel";
+import ProvidersSettings from "./components/ProvidersSettings";
 import Recorder from "./components/Recorder";
+import RecoveredRecordings from "./components/RecoveredRecordings";
 import TemplateManager from "./components/TemplateManager";
 import ThemePicker from "./components/ThemePicker";
 import TranscribeProgress from "./components/TranscribeProgress";
+import { deleteRecording, listRecordings } from "./recordingStore";
 import { useToast } from "./toast";
 
 function App() {
   const toast = useToast();
 
-  // Which page the right-hand side shows: "new" (record / upload), "formats" or "meeting"
+  // Which page the right-hand side shows: "new" (record / upload), "formats", "providers" or "meeting"
   const [view, setView] = useState("new");
 
   const [file, setFile] = useState(null);
@@ -39,6 +39,10 @@ function App() {
   // What's in progress. We store WHICH meeting is being worked on (not just true/false),
   // so "Writing summary..." only shows on that meeting, not on one you opened meanwhile.
   const [recordingStatus, setRecordingStatus] = useState(null); // "recording" | "paused" | null
+  // Recordings saved in the browser that were never transcribed (crash, closed tab, failed upload)
+  const [unsavedRecordings, setUnsavedRecordings] = useState([]);
+  // The one being recorded right now: it's saved too, but it isn't "unsaved" yet
+  const activeRecordingIdRef = useRef(null);
   const [transcribing, setTranscribing] = useState(false);
   const [transcribeProgress, setTranscribeProgress] = useState(null); // { stage, fraction, elapsed }
   const [summarizingId, setSummarizingId] = useState(null);
@@ -49,30 +53,28 @@ function App() {
   // when they started.
   const openMeetingIdRef = useRef(null);
 
-  // Point at the rendered summary / MOM, so the Copy buttons can copy them formatted
-  const summaryRef = useRef(null);
-  const momRef = useRef(null);
-
   const summarizing = transcript && summarizingId === transcript.id;
   const generatingMom = transcript && momGeneratingId === transcript.id;
 
-  // Load meetings, MOM formats and models once, when the page first opens
-  useEffect(() => {
-    getJson("/meetings")
-      .then((data) => setMeetings(data))
-      .catch((err) => toast.error(err.message));
-    getJson("/templates")
-      .then((data) => setTemplates(data))
-      .catch((err) => toast.error(err.message));
+  function applyModels(data) {
+    setModels(data.models);
+    // Keep the remembered choice if it's still available, otherwise use the default
+    const ids = data.models.map((m) => m.id);
+    if (!ids.includes(modelRef.current)) chooseModel(data.default ?? "");
+  }
+
+  // After adding or removing an API key, the list of models changes
+  function reloadModels() {
     getJson("/models")
-      .then((data) => {
-        setModels(data.models);
-        // Keep the remembered choice if it's still installed, otherwise use the default
-        const ids = data.models.map((m) => m.id);
-        if (!ids.includes(modelRef.current)) chooseModel(data.default ?? "");
-      })
+      .then(applyModels)
       .catch((err) => toast.error(err.message));
-  }, [toast]);
+  }
+
+  function reloadUnsavedRecordings() {
+    listRecordings()
+      .then((list) => setUnsavedRecordings(list.filter((r) => r.id !== activeRecordingIdRef.current)))
+      .catch(() => {});
+  }
 
   function chooseModel(id) {
     setSelectedModel(id);
@@ -84,6 +86,29 @@ function App() {
   function modelForRequest() {
     return modelRef.current || undefined;
   }
+
+  // Load meetings, MOM formats and models once, when the page first opens.
+  // (Placed after the functions it uses.)
+  useEffect(() => {
+    getJson("/meetings")
+      .then((data) => setMeetings(data))
+      .catch((err) => toast.error(err.message));
+    getJson("/templates")
+      .then((data) => setTemplates(data))
+      .catch((err) => toast.error(err.message));
+    getJson("/models")
+      .then((data) => applyModels(data))
+      .catch((err) => toast.error(err.message));
+    listRecordings()
+      .then((list) => {
+        setUnsavedRecordings(list);
+        if (list.length > 0) toast.error("Found a recording that wasn't transcribed. See New meeting.");
+      })
+      .catch(() => {}); // no browser storage: nothing to recover
+    // Runs once on page load on purpose: applyModels is a new function every render,
+    // so listing it here would reload everything after every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toast]);
 
   async function loadMeetings() {
     try {
@@ -154,7 +179,8 @@ function App() {
   // Step 1: transcribe, then Step 2: summarize automatically.
   // Used for both uploaded files and live recordings.
   // "fields" carries recording info: { two_channel, my_name }
-  async function transcribeFile(fileToSend, fields = {}) {
+  // "recordingId": the browser's safety copy of a live recording, deleted once this works
+  async function transcribeFile(fileToSend, fields = {}, recordingId = null) {
     setTranscribing(true);
     setTranscribeProgress(null);
 
@@ -181,12 +207,18 @@ function App() {
       } else {
         toast.error("No speech was found in this recording. Was the microphone muted?");
       }
+      if (recordingId) await deleteRecording(recordingId).catch(() => {});
     } catch (err) {
-      toast.error(err.message);
+      toast.error(
+        recordingId
+          ? `${err.message} The recording is saved: try again from "Unsaved recordings".`
+          : err.message
+      );
     } finally {
       polling = false;
       clearInterval(timer);
       setTranscribing(false);
+      if (recordingId) reloadUnsavedRecordings();
     }
 
     if (meeting && meeting.segments.length > 0) {
@@ -232,6 +264,9 @@ function App() {
   let newMeetingStatus = null;
   if (recordingStatus === "recording") newMeetingStatus = <span className="live">● rec</span>;
   if (recordingStatus === "paused") newMeetingStatus = <span className="muted">❚❚ paused</span>;
+  if (!newMeetingStatus && unsavedRecordings.length > 0) {
+    newMeetingStatus = <span className="live-static">{unsavedRecordings.length} unsaved</span>;
+  }
   if (transcribing) {
     const percent = Math.round((transcribeProgress?.fraction ?? 0) * 100);
     newMeetingStatus = <span className="muted">{percent}%</span>;
@@ -267,6 +302,13 @@ function App() {
               <span>MOM formats</span>
               <span className="muted">{templates.length}</span>
             </button>
+            <button
+              className={`nav-item ${view === "providers" ? "active" : ""}`}
+              onClick={() => setView("providers")}
+            >
+              <span>AI providers</span>
+              <span className="muted">{models.some((m) => m.provider !== "local") ? "☁" : ""}</span>
+            </button>
           </nav>
 
           <h2 className="sidebar-heading">meetings</h2>
@@ -294,10 +336,18 @@ function App() {
           {/* Hidden rather than removed when you look at something else, so a
               recording keeps going while you browse your other meetings */}
           <div hidden={view !== "new"}>
+            <RecoveredRecordings
+              recordings={unsavedRecordings}
+              onTranscribe={transcribeFile}
+              onChanged={reloadUnsavedRecordings}
+              disabled={transcribing}
+            />
+
             <Panel title="Record live" accent="#ca4754">
               <Recorder
                 onRecorded={transcribeFile}
                 onStatusChange={setRecordingStatus}
+                onActiveRecording={(id) => (activeRecordingIdRef.current = id)}
                 disabled={transcribing}
               />
             </Panel>
@@ -322,6 +372,8 @@ function App() {
 
           {view === "formats" && <TemplateManager templates={templates} onChange={loadTemplates} />}
 
+          {view === "providers" && <ProvidersSettings onChange={reloadModels} />}
+
           {view === "meeting" && transcript && (
             <>
               <MeetingHeader
@@ -334,92 +386,59 @@ function App() {
                 onDeleted={handleDeleted}
               />
 
-              <Panel
+              <DocPanel
+                key={`summary-${transcript.id}`}
+                kind="summary"
                 title="Summary"
                 accent="#7fa7d9"
-                collapseKey="summary"
-                actions={
-                  summary &&
-                  !summarizing && (
-                    <>
-                      <CopyButton contentRef={summaryRef} text={summary.content} />
-                      <ExportButtons
-                        meetingId={transcript.id}
-                        meetingTitle={transcript.title}
-                        kind="summary"
-                        content={summary.content}
-                      />
-                    </>
-                  )
+                meeting={transcript}
+                doc={summary}
+                busy={summarizing}
+                busyText="Writing summary..."
+                footer={summary && `Written by ${summary.model}`}
+                onSaved={setSummary}
+                after={
+                  <button onClick={() => generateSummary(transcript.id)} disabled={summarizing}>
+                    {summary ? "Regenerate summary" : "Generate summary"}
+                  </button>
                 }
-              >
-                {summarizing && <p>Writing summary...</p>}
-                {summary && !summarizing && (
-                  <>
-                    <div ref={summaryRef} className="markdown">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary.content}</ReactMarkdown>
-                    </div>
-                    <p className="muted"><small>Written by {summary.model}</small></p>
-                  </>
-                )}
-                <button onClick={() => generateSummary(transcript.id)} disabled={summarizing}>
-                  {summary ? "Regenerate summary" : "Generate summary"}
-                </button>
-              </Panel>
+              />
 
-              <Panel
+              <DocPanel
+                key={`mom-${transcript.id}`}
+                kind="mom"
                 title="Minutes of Meeting"
                 accent="#8cbf7f"
-                collapseKey="mom"
-                actions={
-                  mom &&
-                  !generatingMom && (
-                    <>
-                      <CopyButton contentRef={momRef} text={mom.content} />
-                      <ExportButtons
-                        meetingId={transcript.id}
-                        meetingTitle={transcript.title}
-                        kind="mom"
-                        content={mom.content}
-                      />
-                    </>
+                meeting={transcript}
+                doc={mom}
+                busy={generatingMom}
+                busyText="Writing MOM..."
+                footer={mom && `Format: ${mom.template_name ?? "deleted format"} · Written by ${mom.model}`}
+                onSaved={setMom}
+                before={
+                  templates.length === 0 ? (
+                    <p>
+                      No MOM formats yet.{" "}
+                      <button onClick={() => setView("formats")}>Add a MOM format</button>
+                    </p>
+                  ) : (
+                    <p>
+                      <select
+                        value={selectedTemplateId}
+                        onChange={(e) => setSelectedTemplateId(e.target.value)}
+                      >
+                        <option value="">Choose a MOM format...</option>
+                        {templates.map((t) => (
+                          <option key={t.id} value={t.id}>{t.name}</option>
+                        ))}
+                      </select>{" "}
+                      <button onClick={generateMom} disabled={!selectedTemplateId || generatingMom}>
+                        {generatingMom ? "Writing MOM..." : "Generate MOM"}
+                      </button>
+                    </p>
                   )
                 }
-              >
-                {templates.length === 0 ? (
-                  <p>
-                    No MOM formats yet.{" "}
-                    <button onClick={() => setView("formats")}>Add a MOM format</button>
-                  </p>
-                ) : (
-                  <p>
-                    <select
-                      value={selectedTemplateId}
-                      onChange={(e) => setSelectedTemplateId(e.target.value)}
-                    >
-                      <option value="">Choose a MOM format...</option>
-                      {templates.map((t) => (
-                        <option key={t.id} value={t.id}>{t.name}</option>
-                      ))}
-                    </select>{" "}
-                    <button onClick={generateMom} disabled={!selectedTemplateId || generatingMom}>
-                      {generatingMom ? "Writing MOM..." : "Generate MOM"}
-                    </button>
-                  </p>
-                )}
-                {mom && !generatingMom && (
-                  <>
-                    <div ref={momRef} className="markdown">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{mom.content}</ReactMarkdown>
-                    </div>
-                    <p className="muted">
-                      <small>
-                        Format: {mom.template_name ?? "deleted format"} · Written by {mom.model}
-                      </small>
-                    </p>
-                  </>
-                )}
-              </Panel>
+              />
 
               <Panel title="Transcript" accent="#646669" collapseKey="transcript">
                 {transcript.segments.length === 0 && (

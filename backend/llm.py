@@ -2,6 +2,8 @@ from functools import lru_cache
 
 import ollama
 
+import providers
+
 # The default is the first of these that's installed. Bigger is better at following a
 # MOM format and at working out who owns which task, and slower.
 PREFERRED_MODELS = ["qwen3:14b", "qwen3:8b"]
@@ -61,31 +63,50 @@ def _capabilities(model):
     return ollama.show(model).capabilities or []
 
 
-def list_models():
-    """The Ollama models installed on this Mac that can write text."""
+def local_models():
+    """The Ollama models installed on this Mac that can write text. [] if Ollama isn't running."""
+    try:
+        installed = ollama.list().models
+    except ConnectionError:
+        return []
     models = []
-    for m in ollama.list().models:
+    for m in installed:
         if "completion" not in _capabilities(m.model):
             continue  # e.g. embedding models, which can't write text
+        size = m.details.parameter_size if m.details else None  # e.g. "14.8B"
         models.append({
             "id": m.model,
-            "parameters": m.details.parameter_size if m.details else None,  # e.g. "14.8B"
-            "size_gb": round(m.size / 1e9, 1),
+            "label": f"{m.model} ({size})" if size else m.model,
+            "provider": "local",
         })
     return models
 
 
-def default_model(installed_ids):
+def list_models():
+    """Every model you can pick: local ones first, then cloud ones that have an API key."""
+    return local_models() + providers.cloud_models()
+
+
+def default_model(models):
+    """Prefer a local model (private and free). Only use the cloud if nothing is installed."""
+    ids = [m["id"] for m in models]
     for model in PREFERRED_MODELS:
-        if model in installed_ids:
+        if model in ids:
             return model
-    return installed_ids[0] if installed_ids else None
+    local = [m["id"] for m in models if m["provider"] == "local"]
+    if local:
+        return local[0]
+    return ids[0] if ids else None
 
 
 # ---------- Talking to the model ----------
 
 def _chat(model, system_prompt, transcript, about_speakers=True):
-    """Send instructions + transcript to a local model and return its answer."""
+    """Send instructions + transcript to the chosen model and return its answer."""
+    system_prompt = system_prompt + (SPEAKER_NOTE if about_speakers else "")
+    if providers.is_cloud(model):
+        return providers.chat(model, system_prompt, transcript)
+
     extra = {}
     if "thinking" in _capabilities(model):
         extra["think"] = False  # skip Qwen's "thinking out loud" (other models reject this option)
@@ -93,7 +114,7 @@ def _chat(model, system_prompt, transcript, about_speakers=True):
     response = ollama.chat(
         model=model,
         messages=[
-            {"role": "system", "content": system_prompt + (SPEAKER_NOTE if about_speakers else "")},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": transcript},
         ],
         # Context window: room for ~1-2 hour meetings. Keep it the same for every call:

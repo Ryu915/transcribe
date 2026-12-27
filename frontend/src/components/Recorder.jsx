@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { addChunk, recordingName, startRecording } from "../recordingStore";
 import { useToast } from "../toast";
 
 // Records a live meeting: your microphone + the audio of the meeting's browser tab.
 // They go into ONE stereo file: LEFT channel = your mic, RIGHT channel = everyone else.
 // Keeping them apart is what lets the backend label lines "<your name>" vs "Others".
-// When you stop, it hands the file to onRecorded.
+// When you stop, it hands the file to onRecorded(file, fields, recordingId).
+// Every second of audio is also saved in the browser (recordingStore.js) while it records,
+// so a crash or a failed upload doesn't lose the meeting. App deletes that copy once the
+// recording has been transcribed.
 // onStatusChange("recording" | "paused" | null) lets the sidebar show that a recording is running.
-function Recorder({ onRecorded, onStatusChange, disabled }) {
+// onActiveRecording(id | null): which saved recording is still being recorded right now.
+function Recorder({ onRecorded, onStatusChange, onActiveRecording, disabled }) {
   const toast = useToast();
   const [recording, setRecording] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -88,19 +93,35 @@ function Recorder({ onRecorded, onStatusChange, disabled }) {
       const recorder = new MediaRecorder(mixed.stream, options);
       recorderRef.current = recorder;
       chunksRef.current = [];
+      const fields = { two_channel: twoChannel, my_name: myName.trim() || "You" };
+      const name = recordingName();
+
+      // 5. Start a safety copy in the browser's database, one piece per second
+      //    If the browser won't allow it (e.g. a private window), record without a backup.
+      const recordingId = await startRecording(recorder.mimeType || "audio/webm", fields).catch(
+        () => null
+      );
+      onActiveRecording(recordingId);
+      let pieceNumber = 0;
+      let warned = !recordingId;
+      if (!recordingId) toast.error("Recording without a backup: don't close this tab until it's transcribed.");
 
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
+        if (e.data.size === 0) return;
+        chunksRef.current.push(e.data);
+        if (!recordingId) return;
+        addChunk(recordingId, pieceNumber++, e.data).catch(() => {
+          // e.g. the disk is full. Keep recording in memory; just say the backup stopped.
+          if (!warned) toast.error("Couldn't save a backup of this recording. Don't close the tab.");
+          warned = true;
+        });
       };
       recorder.onstop = () => {
         const type = recorder.mimeType || "audio/webm";
         const extension = type.includes("mp4") ? "mp4" : "webm";
         const blob = new Blob(chunksRef.current, { type });
         cleanup();
-        onRecorded(new File([blob], `${recordingName()}.${extension}`, { type }), {
-          two_channel: twoChannel,
-          my_name: myName.trim() || "You",
-        });
+        onRecorded(new File([blob], `${name}.${extension}`, { type }), fields, recordingId);
       };
 
       recorder.start(1000);
@@ -156,6 +177,7 @@ function Recorder({ onRecorded, onStatusChange, disabled }) {
     setRecording(false);
     setPaused(false);
     onStatusChange(null);
+    onActiveRecording(null);
   }
 
   if (recording) {
@@ -197,13 +219,6 @@ function Recorder({ onRecorded, onStatusChange, disabled }) {
       </label>
     </div>
   );
-}
-
-// "Meeting 2026-12-23 15-30"
-function recordingName() {
-  const d = new Date();
-  const pad = (n) => String(n).padStart(2, "0");
-  return `Meeting ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`;
 }
 
 // 3725 -> "1:02:05"

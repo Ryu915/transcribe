@@ -58,6 +58,12 @@ def init_db():
     if "title_edited" not in columns:
         conn.execute("ALTER TABLE meetings ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0")
 
+    # Added later: 1 on a summary / MOM version you edited yourself
+    for table in ("summaries", "moms"):
+        columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
+        if "edited" not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
+
     conn.commit()
     conn.close()
 
@@ -93,11 +99,12 @@ def get_meeting(meeting_id):
     meeting["segments"] = json.loads(meeting["segments"])
     return meeting
 
-def save_summary(meeting_id, model, content):
+def save_summary(meeting_id, model, content, edited=False):
+    """Every save is a new row, so older versions (e.g. the AI's original) are kept."""
     conn = get_connection()
     conn.execute(
-        "INSERT INTO summaries (meeting_id, model, content) VALUES (?, ?, ?)",
-        (meeting_id, model, content),
+        "INSERT INTO summaries (meeting_id, model, content, edited) VALUES (?, ?, ?, ?)",
+        (meeting_id, model, content, int(edited)),
     )
     conn.commit()
     conn.close()
@@ -107,7 +114,7 @@ def get_latest_summary(meeting_id):
     """Return the newest summary for a meeting, or None."""
     conn = get_connection()
     row = conn.execute(
-        "SELECT model, content, created_at FROM summaries "
+        "SELECT model, content, created_at, edited FROM summaries "
         "WHERE meeting_id = ? ORDER BY id DESC LIMIT 1",
         (meeting_id,),
     ).fetchone()
@@ -171,11 +178,11 @@ def delete_template(template_id):
 
 # ---------- Generated MOMs ----------
 
-def save_mom(meeting_id, template_id, model, content):
+def save_mom(meeting_id, template_id, model, content, edited=False):
     conn = get_connection()
     conn.execute(
-        "INSERT INTO moms (meeting_id, template_id, model, content) VALUES (?, ?, ?, ?)",
-        (meeting_id, template_id, model, content),
+        "INSERT INTO moms (meeting_id, template_id, model, content, edited) VALUES (?, ?, ?, ?, ?)",
+        (meeting_id, template_id, model, content, int(edited)),
     )
     conn.commit()
     conn.close()
@@ -186,7 +193,7 @@ def get_latest_mom(meeting_id):
     conn = get_connection()
     row = conn.execute(
         """
-        SELECT moms.model, moms.content, moms.created_at,
+        SELECT moms.model, moms.content, moms.created_at, moms.edited, moms.template_id,
                mom_templates.name AS template_name
         FROM moms
         LEFT JOIN mom_templates ON mom_templates.id = moms.template_id

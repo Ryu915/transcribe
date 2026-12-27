@@ -713,3 +713,61 @@ th {
     transform: translateY(10px);
   }
 }
+
+/* ---------- Editing a summary / MOM ---------- */
+
+.editor textarea {
+  width: 100%;
+  line-height: 1.5;
+}
+
+.editor-help code {
+  background: var(--bg);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+/* ---------- AI providers ---------- */
+
+.key-form {
+  display: flex;
+  gap: 8px;
+}
+
+.key-form input {
+  flex: 1;
+}
+
+.ok-text {
+  color: #8cbf7f;
+}
+
+.cloud-badge {
+  color: var(--main);
+}
+
+/* ---------- Unsaved recordings ---------- */
+
+.live-static {
+  color: var(--error);
+  font-size: 0.8rem;
+}
+
+.recovered-list {
+  list-style: none;
+  padding: 0;
+}
+
+.recovered-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+
+.recovered-actions {
+  display: flex;
+  gap: 6px;
+}

@@ -5,3 +5,6 @@ mlx-whisper
 ollama
 python-docx
 markdown-it-py
+anthropic
+openai
+keyring
