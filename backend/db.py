@@ -30,6 +30,26 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    # The MOM formats you paste in, saved for reuse
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS mom_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    # Each generated MOM, linked to its meeting and the format it used
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS moms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id),
+            template_id INTEGER REFERENCES mom_templates(id),
+            model TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     conn.commit()
     conn.close()
 
@@ -85,3 +105,99 @@ def get_latest_summary(meeting_id):
     ).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+# ---------- MOM formats (templates) ----------
+
+def save_template(name, content):
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO mom_templates (name, content) VALUES (?, ?)",
+        (name, content),
+    )
+    conn.commit()
+    template_id = cursor.lastrowid
+    conn.close()
+    return template_id
+
+
+def list_templates():
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, name, content, created_at FROM mom_templates ORDER BY name"
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def get_template(template_id):
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT id, name, content, created_at FROM mom_templates WHERE id = ?",
+        (template_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def delete_template(template_id):
+    """Delete a format. Returns True if it existed."""
+    conn = get_connection()
+    cursor = conn.execute("DELETE FROM mom_templates WHERE id = ?", (template_id,))
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
+# ---------- Generated MOMs ----------
+
+def save_mom(meeting_id, template_id, model, content):
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO moms (meeting_id, template_id, model, content) VALUES (?, ?, ?, ?)",
+        (meeting_id, template_id, model, content),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_latest_mom(meeting_id):
+    """Return the newest MOM for a meeting (with its format's name), or None."""
+    conn = get_connection()
+    row = conn.execute(
+        """
+        SELECT moms.model, moms.content, moms.created_at,
+               mom_templates.name AS template_name
+        FROM moms
+        LEFT JOIN mom_templates ON mom_templates.id = moms.template_id
+        WHERE moms.meeting_id = ?
+        ORDER BY moms.id DESC
+        LIMIT 1
+        """,
+        (meeting_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+# ---------- Rename and delete meetings ----------
+
+def rename_meeting(meeting_id, title):
+    """Change a meeting's title. Returns True if the meeting exists."""
+    conn = get_connection()
+    cursor = conn.execute("UPDATE meetings SET title = ? WHERE id = ?", (title, meeting_id))
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
+def delete_meeting(meeting_id):
+    """Delete a meeting and everything generated from it. Returns True if it existed."""
+    conn = get_connection()
+    # Delete the "children" first (summaries and MOMs point at the meeting), then the meeting
+    conn.execute("DELETE FROM summaries WHERE meeting_id = ?", (meeting_id,))
+    conn.execute("DELETE FROM moms WHERE meeting_id = ?", (meeting_id,))
+    cursor = conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
+    conn.commit()  # all three deletes are saved together, or none are
+    conn.close()
+    return cursor.rowcount > 0

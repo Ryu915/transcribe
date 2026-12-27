@@ -1,0 +1,182 @@
+import { useEffect, useRef, useState } from "react";
+
+// Records a live meeting: your microphone + the audio of the meeting's browser tab.
+// They go into ONE stereo file: LEFT channel = your mic, RIGHT channel = everyone else.
+// Keeping them apart is what lets the backend label lines "<your name>" vs "Others".
+// When you stop, it hands the file to onRecorded.
+function Recorder({ onRecorded, disabled }) {
+  const [recording, setRecording] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [includeTab, setIncludeTab] = useState(true);
+  const [error, setError] = useState("");
+  // Remembered in the browser (localStorage), so you only type it once
+  const [myName, setMyName] = useState(() => localStorage.getItem("myName") || "");
+
+  function handleNameChange(e) {
+    setMyName(e.target.value);
+    localStorage.setItem("myName", e.target.value);
+  }
+
+  // useRef keeps values between redraws without causing a redraw when they change.
+  // Good for things the screen doesn't show, like the recorder object itself.
+  const recorderRef = useRef(null);
+  const streamsRef = useRef([]);
+  const audioContextRef = useRef(null);
+  const chunksRef = useRef([]);
+  const timerRef = useRef(null);
+
+  // Warn before closing or refreshing the page mid-recording (the audio would be lost)
+  useEffect(() => {
+    if (!recording) return;
+    const warn = (e) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [recording]);
+
+  async function start() {
+    setError("");
+    try {
+      // 1. Your microphone
+      const mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      streamsRef.current = [mic];
+
+      // 2. The meeting tab's audio (the other people). Chrome requires asking for
+      //    video too; we simply don't record it.
+      if (includeTab) {
+        const tab = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+          selfBrowserSurface: "exclude", // don't offer this app's own tab
+        });
+        streamsRef.current.push(tab);
+        if (tab.getAudioTracks().length === 0) {
+          throw new Error(
+            'No meeting audio was shared. Choose the meeting tab and turn on "Also share tab audio".'
+          );
+        }
+        // Clicking Chrome's "Stop sharing" bar also finishes the recording
+        tab.getVideoTracks()[0]?.addEventListener("ended", stop);
+      }
+
+      // 3. Put the mic on the LEFT channel and the tab on the RIGHT channel.
+      //    (A ChannelMerger takes mono inputs and makes them channels of one stream.)
+      const audioContext = new AudioContext();
+      audioContextRef.current = audioContext;
+      const mixed = audioContext.createMediaStreamDestination();
+      const twoChannel = streamsRef.current.length === 2;
+      if (twoChannel) {
+        const merger = audioContext.createChannelMerger(2);
+        streamsRef.current.forEach((stream, index) => {
+          // index 0 = mic -> left, index 1 = tab -> right
+          audioContext.createMediaStreamSource(stream).connect(merger, 0, index);
+        });
+        merger.connect(mixed);
+      } else {
+        // Mic only (in-person meeting): record it as-is
+        audioContext.createMediaStreamSource(streamsRef.current[0]).connect(mixed);
+      }
+
+      // 4. Record the mixed stream, collecting a chunk every second
+      const options = { audioBitsPerSecond: 64000 }; // ~30 MB per hour
+      if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+        options.mimeType = "audio/webm;codecs=opus";
+      }
+      const recorder = new MediaRecorder(mixed.stream, options);
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = () => {
+        const type = recorder.mimeType || "audio/webm";
+        const extension = type.includes("mp4") ? "mp4" : "webm";
+        const blob = new Blob(chunksRef.current, { type });
+        cleanup();
+        onRecorded(new File([blob], `${recordingName()}.${extension}`, { type }), {
+          two_channel: twoChannel,
+          my_name: myName.trim() || "You",
+        });
+      };
+
+      recorder.start(1000);
+      setSeconds(0);
+      timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+      setRecording(true);
+    } catch (err) {
+      cleanup();
+      setError(
+        err.name === "NotAllowedError"
+          ? "Recording was cancelled or permission was denied."
+          : err.message
+      );
+    }
+  }
+
+  function stop() {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop(); // fires recorder.onstop above
+    }
+  }
+
+  // Release the mic and the tab share so Chrome's "recording" indicators go away
+  function cleanup() {
+    clearInterval(timerRef.current);
+    streamsRef.current.forEach((stream) => stream.getTracks().forEach((t) => t.stop()));
+    streamsRef.current = [];
+    audioContextRef.current?.close();
+    audioContextRef.current = null;
+    recorderRef.current = null;
+    setRecording(false);
+  }
+
+  if (recording) {
+    return (
+      <div>
+        <span style={{ color: "red" }}>● Recording {formatDuration(seconds)}</span>{" "}
+        <button onClick={stop}>Stop and transcribe</button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <p>
+        <label>
+          Your name (labels your lines in the transcript):{" "}
+          <input value={myName} onChange={handleNameChange} placeholder="You" />
+        </label>
+      </p>
+      <button onClick={start} disabled={disabled}>Start recording</button>{" "}
+      <label>
+        <input
+          type="checkbox"
+          checked={includeTab}
+          onChange={(e) => setIncludeTab(e.target.checked)}
+        />{" "}
+        Include meeting tab audio (untick for in-person meetings)
+      </label>
+      {error && <p style={{ color: "red" }}>{error}</p>}
+    </div>
+  );
+}
+
+// "Meeting 2026-12-23 15-30"
+function recordingName() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `Meeting ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`;
+}
+
+// 3725 -> "1:02:05"
+function formatDuration(total) {
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+export default Recorder;
