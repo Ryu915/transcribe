@@ -1,10 +1,13 @@
-// A card with a coloured top edge and a title bar, so each section is easy to tell apart.
+// A card with a title bar. The coloured dot before the title makes each section easy to spot.
 // "actions" are optional buttons shown on the right of the title bar (e.g. Copy).
-function Panel({ title, accent = "#9aa0a6", actions, children }) {
+function Panel({ title, accent = "#646669", actions, children }) {
   return (
-    <section className="panel" style={{ borderTopColor: accent }}>
+    <section className="panel">
       <div className="panel-header">
-        <h2>{title}</h2>
+        <h2>
+          <span className="panel-dot" style={{ background: accent }} />
+          {title}
+        </h2>
         {actions && <div className="panel-actions">{actions}</div>}
       </div>
       <div className="panel-body">{children}</div>

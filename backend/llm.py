@@ -1,6 +1,10 @@
+from functools import lru_cache
+
 import ollama
 
-LOCAL_MODEL = "qwen3:8b"
+# The default is the first of these that's installed. Bigger is better at following a
+# MOM format and at working out who owns which task, and slower.
+PREFERRED_MODELS = ["qwen3:14b", "qwen3:8b"]
 
 # Fixed format: a quick read of what happened
 SUMMARY_PROMPT = """You summarize meeting transcripts.
@@ -49,24 +53,89 @@ About speaker labels: lines in the transcript may start with a label.
 - Refer to people by name. Don't use "he" or "she": you can't know anyone's pronouns from a name."""
 
 
-def _chat(system_prompt, transcript):
-    """Send instructions + transcript to the local model and return its answer."""
+# ---------- Which models can we use? ----------
+
+@lru_cache
+def _capabilities(model):
+    """What a model can do, e.g. ["completion", "tools", "thinking"]. Asked once per model."""
+    return ollama.show(model).capabilities or []
+
+
+def list_models():
+    """The Ollama models installed on this Mac that can write text."""
+    models = []
+    for m in ollama.list().models:
+        if "completion" not in _capabilities(m.model):
+            continue  # e.g. embedding models, which can't write text
+        models.append({
+            "id": m.model,
+            "parameters": m.details.parameter_size if m.details else None,  # e.g. "14.8B"
+            "size_gb": round(m.size / 1e9, 1),
+        })
+    return models
+
+
+def default_model(installed_ids):
+    for model in PREFERRED_MODELS:
+        if model in installed_ids:
+            return model
+    return installed_ids[0] if installed_ids else None
+
+
+# ---------- Talking to the model ----------
+
+def _chat(model, system_prompt, transcript, about_speakers=True):
+    """Send instructions + transcript to a local model and return its answer."""
+    extra = {}
+    if "thinking" in _capabilities(model):
+        extra["think"] = False  # skip Qwen's "thinking out loud" (other models reject this option)
+
     response = ollama.chat(
-        model=LOCAL_MODEL,
+        model=model,
         messages=[
-            {"role": "system", "content": system_prompt + SPEAKER_NOTE},
+            {"role": "system", "content": system_prompt + (SPEAKER_NOTE if about_speakers else "")},
             {"role": "user", "content": transcript},
         ],
-        think=False,                    # skip Qwen's "thinking out loud"
-        options={"num_ctx": 32768},     # context window: room for ~1-2 hour meetings
+        # Context window: room for ~1-2 hour meetings. Keep it the same for every call:
+        # a different size makes Ollama reload the model, which takes seconds.
+        options={"num_ctx": 32768},
+        **extra,
     )
     return response.message.content
 
 
-def generate_summary(transcript):
-    return _chat(SUMMARY_PROMPT, transcript)
+TITLE_PROMPT = """You name meetings. The user sends a meeting summary.
+Reply with a short title, 3 to 8 words, naming the main topics of the meeting.
+Examples: "Website redesign: budget and launch date", "Q3 hiring plan review".
+Rules: no date, no quotes, no full stop at the end, no other text."""
 
 
-def generate_mom(transcript, template, meeting_date):
+def generate_title(model, summary):
+    """A short meeting title, made from the summary (shorter and cleaner than the transcript)."""
+    answer = _chat(model, TITLE_PROMPT, summary, about_speakers=False)
+    return clean_title(answer)
+
+
+def clean_title(answer):
+    """Models sometimes add 'Title:', quotes, ** or a full stop. Strip them off."""
+    lines = [line.strip() for line in answer.strip().splitlines() if line.strip()]
+    if not lines:
+        return ""
+    title = lines[0]
+    if title.lower().startswith("title:"):
+        title = title[len("title:"):]
+    # Strip again until nothing changes, for answers like "Pricing review".
+    previous = None
+    while title != previous:
+        previous = title
+        title = title.strip().strip("*#\"'“”").rstrip(".")
+    return title[:80]
+
+
+def generate_summary(model, transcript):
+    return _chat(model, SUMMARY_PROMPT, transcript)
+
+
+def generate_mom(model, transcript, template, meeting_date):
     message = f"Meeting date: {meeting_date}\n\nTranscript:\n{transcript}"
-    return _chat(MOM_PROMPT.format(template=template), message)
+    return _chat(model, MOM_PROMPT.format(template=template), message)

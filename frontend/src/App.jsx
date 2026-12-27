@@ -3,16 +3,26 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { getJson, postFile, postJson } from "./api";
 import CopyButton from "./components/CopyButton";
+import ExportButtons from "./components/ExportButtons";
 import MeetingHeader from "./components/MeetingHeader";
+import ModelPicker from "./components/ModelPicker";
 import Panel from "./components/Panel";
 import Recorder from "./components/Recorder";
 import TemplateManager from "./components/TemplateManager";
+import TranscribeProgress from "./components/TranscribeProgress";
 
 function App() {
   const [file, setFile] = useState(null);
   const [meetings, setMeetings] = useState([]);
   const [templates, setTemplates] = useState([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+
+  // Installed AI models, and which one writes summaries and MOMs (remembered in the browser)
+  const [models, setModels] = useState([]);
+  const [selectedModel, setSelectedModel] = useState(localStorage.getItem("aiModel") ?? "");
+  // A copy in a ref: the summary starts after a transcription that may take minutes,
+  // and should use the model chosen by THEN, not the one chosen when it started.
+  const modelRef = useRef(selectedModel);
 
   // The open meeting and what the AI wrote for it
   const [transcript, setTranscript] = useState(null);
@@ -22,6 +32,7 @@ function App() {
   // What's in progress. We store WHICH meeting is being worked on (not just true/false),
   // so "Writing summary..." only shows on that meeting, not on one you opened meanwhile.
   const [transcribing, setTranscribing] = useState(false);
+  const [transcribeProgress, setTranscribeProgress] = useState(null); // { stage, fraction, elapsed }
   const [summarizingId, setSummarizingId] = useState(null);
   const [momGeneratingId, setMomGeneratingId] = useState(null);
   const [error, setError] = useState("");
@@ -46,7 +57,26 @@ function App() {
     getJson("/templates")
       .then((data) => setTemplates(data))
       .catch((err) => setError(err.message));
+    getJson("/models")
+      .then((data) => {
+        setModels(data.models);
+        // Keep the remembered choice if it's still installed, otherwise use the default
+        const ids = data.models.map((m) => m.id);
+        if (!ids.includes(modelRef.current)) chooseModel(data.default ?? "");
+      })
+      .catch((err) => setError(err.message));
   }, []);
+
+  function chooseModel(id) {
+    setSelectedModel(id);
+    modelRef.current = id;
+    localStorage.setItem("aiModel", id);
+  }
+
+  // What to send to the backend: the chosen model, or nothing (= the backend's default)
+  function modelForRequest() {
+    return modelRef.current || undefined;
+  }
 
   async function loadMeetings() {
     try {
@@ -89,6 +119,17 @@ function App() {
     loadMeetings();
   }
 
+  // Ask the AI to name the meeting from its summary.
+  // force = false: only if you haven't renamed it yourself (runs after every summary)
+  // force = true:  the Auto-name button, which replaces any name
+  async function autoName(meetingId, force) {
+    const result = await postJson(`/meetings/${meetingId}/auto-title`, {
+      model: modelForRequest(),
+      force,
+    });
+    if (result.changed) handleRenamed({ id: meetingId, title: result.title });
+  }
+
   function handleDeleted(id) {
     if (openMeetingIdRef.current === id) {
       openMeetingIdRef.current = null;
@@ -104,16 +145,32 @@ function App() {
   // "fields" carries recording info: { two_channel, my_name }
   async function transcribeFile(fileToSend, fields = {}) {
     setTranscribing(true);
+    setTranscribeProgress(null);
     setError("");
+
+    // A random id for this transcription. While the upload request is busy, we ask
+    // the backend "how far along is <id>?" every second, on a separate request.
+    const jobId = crypto.randomUUID();
+    let polling = true;
+    const timer = setInterval(async () => {
+      try {
+        const progress = await getJson(`/progress/${jobId}`);
+        if (polling) setTranscribeProgress(progress.stage ? progress : null);
+      } catch {
+        // a missed update doesn't matter, the next one comes in a second
+      }
+    }, 1000);
 
     let meeting = null;
     try {
-      meeting = await postFile("/transcribe", fileToSend, fields);
+      meeting = await postFile("/transcribe", fileToSend, { ...fields, job_id: jobId });
       showMeeting(meeting);
       loadMeetings(); // refresh the list so the new meeting shows up
     } catch (err) {
       setError(err.message);
     } finally {
+      polling = false;
+      clearInterval(timer);
       setTranscribing(false);
     }
 
@@ -126,9 +183,12 @@ function App() {
     setSummarizingId(meetingId);
     setError("");
     try {
-      const data = await postJson(`/meetings/${meetingId}/summary`);
+      const data = await postJson(`/meetings/${meetingId}/summary`, { model: modelForRequest() });
       // Only show it if that meeting is still the one on screen
       if (openMeetingIdRef.current === meetingId) setSummary(data);
+      // Then name the meeting from the summary. A failure here isn't worth an error
+      // banner: the meeting just keeps its current name.
+      autoName(meetingId, false).catch(() => {});
     } catch (err) {
       if (openMeetingIdRef.current === meetingId) setError(err.message);
     } finally {
@@ -143,6 +203,7 @@ function App() {
     try {
       const data = await postJson(`/meetings/${meetingId}/mom`, {
         template_id: Number(selectedTemplateId),
+        model: modelForRequest(),
       });
       if (openMeetingIdRef.current === meetingId) setMom(data);
     } catch (err) {
@@ -154,11 +215,16 @@ function App() {
 
   return (
     <main className="app">
-      <h1>Meeting Transcriber</h1>
+      <header className="topbar">
+        <h1 className="logo">
+          <span className="logo-mark">◉</span> meeting transcriber
+        </h1>
+        <ModelPicker models={models} value={selectedModel} onChange={chooseModel} />
+      </header>
 
       {error && <p className="error">{error}</p>}
 
-      <Panel title="New meeting" accent="#d93025">
+      <Panel title="New meeting" accent="#ca4754">
         <h3>Record live</h3>
         <Recorder onRecorded={transcribeFile} disabled={transcribing} />
 
@@ -171,7 +237,7 @@ function App() {
         <button onClick={() => transcribeFile(file)} disabled={!file || transcribing}>
           {transcribing ? "Transcribing..." : "Transcribe"}
         </button>
-        {transcribing && <p>Transcribing... a 1-hour meeting takes a minute or two.</p>}
+        {transcribing && <TranscribeProgress progress={transcribeProgress} />}
       </Panel>
 
       <Panel title="Past meetings">
@@ -201,21 +267,34 @@ function App() {
             meeting={transcript}
             dateText={formatDateTime(transcript.created_at)}
             onRenamed={handleRenamed}
+            onAutoName={() => autoName(transcript.id, true)}
+            canAutoName={Boolean(summary) && !summarizing}
             onDeleted={handleDeleted}
           />
 
           <Panel
             title="Summary"
-            accent="#1a73e8"
+            accent="#7fa7d9"
             actions={
               summary &&
-              !summarizing && <CopyButton contentRef={summaryRef} text={summary.content} />
+              !summarizing && (
+                <>
+                  <CopyButton contentRef={summaryRef} text={summary.content} />
+                  <ExportButtons
+                    meetingId={transcript.id}
+                    meetingTitle={transcript.title}
+                    kind="summary"
+                    content={summary.content}
+                    onError={setError}
+                  />
+                </>
+              )
             }
           >
             {summarizing && <p>Writing summary...</p>}
             {summary && !summarizing && (
               <>
-                <div ref={summaryRef}>
+                <div ref={summaryRef} className="markdown">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary.content}</ReactMarkdown>
                 </div>
                 <p className="muted"><small>Written by {summary.model}</small></p>
@@ -228,8 +307,22 @@ function App() {
 
           <Panel
             title="Minutes of Meeting"
-            accent="#188038"
-            actions={mom && !generatingMom && <CopyButton contentRef={momRef} text={mom.content} />}
+            accent="#8cbf7f"
+            actions={
+              mom &&
+              !generatingMom && (
+                <>
+                  <CopyButton contentRef={momRef} text={mom.content} />
+                  <ExportButtons
+                    meetingId={transcript.id}
+                    meetingTitle={transcript.title}
+                    kind="mom"
+                    content={mom.content}
+                    onError={setError}
+                  />
+                </>
+              )
+            }
           >
             {templates.length === 0 ? (
               <p>Add a MOM format in the "MOM formats" panel above, then generate the MOM here.</p>
@@ -251,7 +344,7 @@ function App() {
             )}
             {mom && !generatingMom && (
               <>
-                <div ref={momRef}>
+                <div ref={momRef} className="markdown">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{mom.content}</ReactMarkdown>
                 </div>
                 <p className="muted">
@@ -263,7 +356,7 @@ function App() {
             )}
           </Panel>
 
-          <Panel title="Transcript" accent="#5f6368">
+          <Panel title="Transcript" accent="#646669">
             {transcript.segments.map((s, i) => (
               <p key={i} className="segment">
                 <span className="time">{formatTime(s.start)}</span>

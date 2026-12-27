@@ -50,6 +50,14 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    # Added later: 1 once you rename a meeting yourself, so the AI stops renaming it.
+    # "CREATE TABLE IF NOT EXISTS" doesn't change a table that already exists,
+    # so for existing databases we add the column here.
+    columns = [row["name"] for row in conn.execute("PRAGMA table_info(meetings)")]
+    if "title_edited" not in columns:
+        conn.execute("ALTER TABLE meetings ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0")
+
     conn.commit()
     conn.close()
 
@@ -140,6 +148,18 @@ def get_template(template_id):
     return dict(row) if row else None
 
 
+def update_template(template_id, name, content):
+    """Change a format's name and content. Returns True if it exists."""
+    conn = get_connection()
+    cursor = conn.execute(
+        "UPDATE mom_templates SET name = ?, content = ? WHERE id = ?",
+        (name, content, template_id),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
 def delete_template(template_id):
     """Delete a format. Returns True if it existed."""
     conn = get_connection()
@@ -185,7 +205,25 @@ def get_latest_mom(meeting_id):
 def rename_meeting(meeting_id, title):
     """Change a meeting's title. Returns True if the meeting exists."""
     conn = get_connection()
-    cursor = conn.execute("UPDATE meetings SET title = ? WHERE id = ?", (title, meeting_id))
+    cursor = conn.execute(
+        "UPDATE meetings SET title = ?, title_edited = 1 WHERE id = ?", (title, meeting_id)
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
+def set_auto_title(meeting_id, title, force=False):
+    """
+    Save a title the AI suggested. Unless force is True, it only replaces a title you
+    haven't changed yourself. The check is inside the UPDATE, so a rename you make while
+    the AI is thinking still wins. Returns True if the title was changed.
+    """
+    conn = get_connection()
+    sql = "UPDATE meetings SET title = ?, title_edited = 0 WHERE id = ?"
+    if not force:
+        sql += " AND title_edited = 0"
+    cursor = conn.execute(sql, (title, meeting_id))
     conn.commit()
     conn.close()
     return cursor.rowcount > 0

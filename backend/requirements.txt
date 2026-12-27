@@ -3,3 +3,5 @@ uvicorn[standard]
 python-multipart
 mlx-whisper
 ollama
+python-docx
+markdown-it-py

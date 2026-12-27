@@ -2,7 +2,8 @@
 
 export const API_URL = "http://127.0.0.1:8000";
 
-async function request(path, options = {}) {
+// Does the fetch and turns failures into readable errors. Returns the raw response.
+async function send(path, options = {}) {
   let response;
   try {
     response = await fetch(`${API_URL}${path}`, options);
@@ -18,6 +19,11 @@ async function request(path, options = {}) {
     const message = typeof body.detail === "string" ? body.detail : null;
     throw new Error(message || `Server error: ${response.status}`);
   }
+  return response;
+}
+
+async function request(path, options = {}) {
+  const response = await send(path, options);
   return response.json();
 }
 
@@ -42,6 +48,15 @@ export function patchJson(path, data) {
   });
 }
 
+// PUT = replace something that exists (here: a MOM format's name and content)
+export function putJson(path, data) {
+  return request(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
 // Sends a file, plus any extra form fields, e.g. { two_channel: true, my_name: "Ishaan" }
 export function postFile(path, file, fields = {}) {
   const formData = new FormData();
@@ -54,4 +69,20 @@ export function postFile(path, file, fields = {}) {
 
 export function deleteJson(path) {
   return request(path, { method: "DELETE" });
+}
+
+// Download a file the backend makes (e.g. a Word document) and save it as "filename"
+export async function downloadFromServer(path, filename) {
+  const response = await send(path);
+  saveBlob(await response.blob(), filename);
+}
+
+// Save something made in the browser (e.g. Markdown text) as a file in Downloads
+export function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000); // give the download a moment to start
 }

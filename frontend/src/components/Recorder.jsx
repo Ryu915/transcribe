@@ -136,7 +136,7 @@ function Recorder({ onRecorded, disabled }) {
   if (recording) {
     return (
       <div>
-        <span style={{ color: "red" }}>● Recording {formatDuration(seconds)}</span>{" "}
+        <span className="recording-indicator">● Recording {formatDuration(seconds)}</span>{" "}
         <button onClick={stop}>Stop and transcribe</button>
       </div>
     );
@@ -159,7 +159,7 @@ function Recorder({ onRecorded, disabled }) {
         />{" "}
         Include meeting tab audio (untick for in-person meetings)
       </label>
-      {error && <p style={{ color: "red" }}>{error}</p>}
+      {error && <p className="error-text">{error}</p>}
     </div>
   );
 }

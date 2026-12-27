@@ -3,11 +3,14 @@ import { deleteJson, patchJson } from "../api";
 
 // The open meeting's title and date, with Rename and Delete.
 //   onRenamed(meeting): called with the updated meeting after a rename
+//   onAutoName():       asks the AI for a name (returns a promise)
+//   canAutoName:        false until there's a summary to make the name from
 //   onDeleted(id):      called after the meeting is deleted
-function MeetingHeader({ meeting, dateText, onRenamed, onDeleted }) {
+function MeetingHeader({ meeting, dateText, onRenamed, onAutoName, canAutoName, onDeleted }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
+  const [naming, setNaming] = useState(false);
   const [error, setError] = useState("");
 
   function startEditing() {
@@ -38,6 +41,20 @@ function MeetingHeader({ meeting, dateText, onRenamed, onDeleted }) {
   function handleKeyDown(e) {
     if (e.key === "Enter") saveTitle();
     if (e.key === "Escape") setEditing(false);
+  }
+
+  async function handleAutoName() {
+    setBusy(true);
+    setNaming(true);
+    setError("");
+    try {
+      await onAutoName();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+      setNaming(false);
+    }
   }
 
   async function handleDelete() {
@@ -76,6 +93,13 @@ function MeetingHeader({ meeting, dateText, onRenamed, onDeleted }) {
           <h2 className="meeting-title">
             {meeting.title} <span className="muted">· {dateText}</span>
           </h2>
+          <button
+            onClick={handleAutoName}
+            disabled={busy || !canAutoName}
+            title="Let the AI name this meeting from its summary"
+          >
+            {naming ? "Naming..." : "Auto-name"}
+          </button>
           <button onClick={startEditing} disabled={busy}>Rename</button>
           <button className="danger" onClick={handleDelete} disabled={busy}>Delete</button>
         </div>

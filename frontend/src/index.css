@@ -1,62 +1,250 @@
+/* A dark, minimal look inspired by Monkeytype's default theme:
+   charcoal background, one yellow accent, everything in a monospace font.
+   Change the colours here and the whole app follows. */
+:root {
+  --bg: #323437;       /* page background */
+  --sub-alt: #2c2e31;  /* cards, buttons and inputs: a shade darker than the page */
+  --sub: #646669;      /* quiet text: labels, times, hints */
+  --text: #d1d0c5;     /* normal text */
+  --main: #e2b714;     /* the accent: logo, headings, progress, selection */
+  --error: #ca4754;
+  --radius: 8px;
+
+  color-scheme: dark; /* dark scrollbars, dropdown menus and date pickers */
+  accent-color: var(--main); /* checkboxes */
+}
+
 body {
   margin: 0;
-  background: #f4f5f7;
-  color: #202124;
-  font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Roboto Mono", ui-monospace, Menlo, monospace;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+::selection {
+  background: var(--main);
+  color: var(--bg);
 }
 
 .app {
-  max-width: 860px;
-  margin: 32px auto;
-  padding: 0 16px;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 24px 24px 80px;
 }
 
 .muted {
-  color: #5f6368;
+  color: var(--sub);
   font-weight: normal;
 }
 
 .error {
-  background: #fce8e6;
-  color: #a50e0e;
+  background: rgba(202, 71, 84, 0.12);
+  color: var(--error);
   padding: 10px 14px;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 
-/* ---------- Panels ---------- */
+.error-text {
+  color: var(--error);
+}
+
+a {
+  color: var(--main);
+}
+
+/* ---------- Top bar: logo on the left, model picker on the right ---------- */
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 32px;
+}
+
+.logo {
+  margin: 0;
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: var(--text);
+}
+
+.logo-mark {
+  color: var(--main);
+}
+
+.model-picker {
+  margin: 0;
+}
+
+/* ---------- Buttons ---------- */
+
+button {
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--sub-alt);
+  border: none;
+  border-radius: var(--radius);
+  padding: 6px 14px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+button:hover:not(:disabled) {
+  background: var(--text);
+  color: var(--bg);
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+button.danger {
+  color: var(--error);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--error);
+  color: var(--bg);
+}
+
+/* Inside a card the background is already dark, so buttons use the page colour instead */
+.panel button,
+.panel input,
+.panel select,
+.panel textarea {
+  background: var(--bg);
+}
+
+/* ---------- Text boxes and dropdowns ---------- */
+
+input:not([type="checkbox"]):not([type="file"]),
+select,
+textarea {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--sub-alt);
+  border: 2px solid transparent;
+  border-radius: var(--radius);
+  padding: 5px 10px;
+  caret-color: var(--main);
+  outline: none;
+  box-sizing: border-box;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--sub);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--sub);
+}
+
+form input:not([type="checkbox"]),
+form textarea {
+  width: 100%;
+}
+
+textarea {
+  resize: vertical;
+}
+
+input[type="file"] {
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--sub);
+}
+
+input[type="file"]::file-selector-button {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: none;
+  border-radius: var(--radius);
+  padding: 6px 14px;
+  margin-right: 10px;
+  cursor: pointer;
+}
+
+label {
+  cursor: pointer;
+}
+
+details summary {
+  color: var(--sub);
+  cursor: pointer;
+  margin: 8px 0;
+}
+
+details summary:hover,
+details[open] summary {
+  color: var(--text);
+}
+
+/* ---------- Cards ("panels") ---------- */
 
 .panel {
-  background: #fff;
-  border: 1px solid #dadce0;
-  border-top: 4px solid; /* colour comes from the "accent" prop */
-  border-radius: 8px;
-  margin: 18px 0;
+  background: var(--sub-alt);
+  border-radius: var(--radius);
+  margin: 16px 0;
 }
 
 .panel-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 16px;
-  border-bottom: 1px solid #eee;
+  gap: 12px;
+  padding: 12px 20px 0;
 }
 
 .panel-header h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 0.85rem;
+  font-weight: normal;
+  color: var(--sub);
+  text-transform: lowercase;
+  letter-spacing: 0.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.panel-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .panel-body {
-  padding: 4px 16px 14px;
+  padding: 4px 20px 18px;
 }
 
 .panel-body h3 {
-  font-size: 0.95rem;
-  margin: 14px 0 6px;
+  font-size: 0.8rem;
+  font-weight: normal;
+  color: var(--sub);
+  margin: 16px 0 6px;
 }
 
+/* ---------- The open meeting's title, Rename and Delete ---------- */
+
 .meeting-header {
-  margin-top: 32px;
+  margin-top: 48px;
 }
 
 .meeting-header-row {
@@ -67,18 +255,13 @@ body {
 
 .meeting-title {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: 1.25rem;
   flex: 1; /* take the free space, pushing the buttons to the right */
 }
 
-.title-input {
+.meeting-header .title-input {
   flex: 1;
   font-size: 1.1rem;
-  padding: 4px 8px;
-}
-
-button.danger {
-  color: #a50e0e;
 }
 
 /* ---------- Past meetings ---------- */
@@ -86,67 +269,196 @@ button.danger {
 .meeting-list {
   list-style: none;
   padding: 0;
+  margin: 8px 0 0;
 }
 
 .meeting-list li {
-  padding: 6px 8px;
-  border-radius: 4px;
+  padding: 4px 10px;
+  margin: 0 -10px;
+  border-radius: var(--radius);
   cursor: pointer;
+  color: var(--sub);
+  transition: color 0.15s;
 }
 
 .meeting-list li:hover {
-  background: #f1f3f4;
+  color: var(--text);
 }
 
 .meeting-list li.selected {
-  background: #e8f0fe;
+  color: var(--main);
+  background: var(--bg);
 }
 
-/* ---------- Transcript ---------- */
+.meeting-list li .muted {
+  color: inherit;
+  opacity: 0.6;
+}
 
-.segment {
+/* ---------- MOM formats ---------- */
+
+.template-list {
+  padding-left: 18px;
+}
+
+.template-list li {
   margin: 6px 0;
-  line-height: 1.5;
 }
 
-.time {
-  color: #5f6368;
-  font-variant-numeric: tabular-nums;
+.template-list li::marker {
+  color: var(--sub);
+}
+
+/* ---------- Recording and transcription progress ---------- */
+
+.recording-indicator {
+  color: var(--error);
+  animation: blink 1.2s ease-in-out infinite;
   margin-right: 8px;
 }
 
-.speaker {
-  font-size: 0.8rem;
-  font-weight: 600;
-  padding: 1px 8px;
-  border-radius: 10px;
-  margin-right: 8px;
+@keyframes blink {
+  50% {
+    opacity: 0.35;
+  }
 }
 
-.speaker.me {
-  background: #e8f0fe;
-  color: #1967d2;
+.progress {
+  margin-top: 14px;
 }
 
-.speaker.others {
-  background: #fef7e0;
-  color: #b06000;
+.progress p {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
 }
 
-/* ---------- Tables (MOM action items) ---------- */
+.progress strong {
+  color: var(--main);
+}
+
+.progress-track {
+  height: 6px;
+  background: var(--bg);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--main);
+  transition: width 0.8s ease; /* slides smoothly between the once-a-second updates */
+}
+
+/* ---------- Summary and MOM text ---------- */
+
+.markdown h1,
+.markdown h2,
+.markdown h3 {
+  color: var(--main);
+  font-size: 1rem;
+  margin: 20px 0 8px;
+}
+
+.markdown h1 {
+  font-size: 1.15rem;
+}
+
+.markdown strong {
+  color: #ffffff;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 22px;
+}
+
+.markdown li::marker {
+  color: var(--sub);
+}
+
+.markdown code {
+  background: var(--bg);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--sub);
+  opacity: 0.4;
+}
+
+.markdown + .muted {
+  font-size: 0.85rem;
+}
+
+/* Tables (MOM action items) */
 
 table {
   border-collapse: collapse;
   width: 100%;
+  font-size: 0.9rem;
 }
 
 th,
 td {
-  border: 1px solid #ccc;
+  border: 1px solid #45474b;
   padding: 6px 10px;
   text-align: left;
 }
 
 th {
-  background: #f3f3f3;
+  color: var(--sub);
+  font-weight: normal;
+  background: var(--bg);
+}
+
+/* ---------- Transcript ---------- */
+
+.segment {
+  margin: 4px 0;
+  line-height: 1.6;
+}
+
+.time {
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+  margin-right: 12px;
+  font-size: 0.85rem;
+}
+
+.speaker {
+  font-size: 0.75rem;
+  padding: 1px 8px;
+  border-radius: 4px;
+  margin-right: 10px;
+}
+
+.speaker.me {
+  background: rgba(226, 183, 20, 0.14);
+  color: var(--main);
+}
+
+.speaker.others {
+  background: rgba(209, 208, 197, 0.08);
+  color: var(--text);
+}
+
+/* ---------- Scrollbar ---------- */
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--sub-alt);
+  border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--sub);
 }
