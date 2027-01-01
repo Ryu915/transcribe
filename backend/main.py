@@ -12,6 +12,7 @@ import exporter
 import llm
 import progress
 import providers
+import search
 import transcriber
 
 app = FastAPI()
@@ -318,6 +319,43 @@ def create_mom(meeting_id: int, request: MomRequest):
     ensure_meeting_still_exists(meeting_id)
     db.save_mom(meeting_id, template["id"], model, content)
     return db.get_latest_mom(meeting_id)
+
+
+# ---------- Ask questions about one meeting, or all of them ----------
+
+class HistoryItem(BaseModel):
+    question: str
+    answer: str
+
+
+class AskRequest(BaseModel):
+    question: str
+    meeting_id: int | None = None  # None = search all meetings
+    history: list[HistoryItem] = []  # earlier questions in this chat, for follow-ups
+    model: str | None = None
+
+
+@app.post("/ask")
+def ask(request: AskRequest):
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Type a question first")
+    if request.meeting_id is not None:
+        meeting = db.get_meeting(request.meeting_id)
+        if meeting is None:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        ensure_has_speech(meeting)
+    elif not db.list_meetings():
+        raise HTTPException(status_code=400, detail="There are no meetings to search yet")
+    model = pick_model(request.model)
+    history = [h.model_dump() for h in request.history]
+    return llm.answer_question(model, question, request.meeting_id, history)
+
+
+@app.get("/search/status")
+def search_status():
+    """Which embedding model meaning-search uses (None = keyword search only)."""
+    return {"embedding_model": search.embedding_model()}
 
 
 # ---------- Export the summary or MOM as a Word document ----------

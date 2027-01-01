@@ -1,30 +1,47 @@
+from datetime import datetime, timezone
 from functools import lru_cache
 
 import ollama
 
+import db
 import providers
+import search
 
 # The default is the first of these that's installed. Bigger is better at following a
 # MOM format and at working out who owns which task, and slower.
 PREFERRED_MODELS = ["qwen3:14b", "qwen3:8b"]
 
-# Fixed format: a quick read of what happened
-SUMMARY_PROMPT = """You summarize meeting transcripts.
+# Fixed format, and complete: someone who missed the meeting should learn everything from it.
+# No length limit: a long meeting gets a long summary.
+SUMMARY_PROMPT = """You write complete summaries of meeting transcripts, for someone who missed the meeting
+and needs to know everything that was discussed.
+
 Write the summary in Markdown with exactly these sections:
 
 ## Overview
-2-4 sentences on what the meeting was about and its outcome.
+A few sentences: what the meeting was about, who took part (if names are mentioned) and the outcome.
 
-## Key Points
-The most important points discussed, as short bullet points.
+## Topics Discussed
+One ### heading per topic, in the order the topics came up. Under each heading, bullet points
+covering everything said about that topic: facts, numbers, prices, names, options considered,
+opinions, concerns, disagreements, and what was agreed.
+
+## Decisions
+Every decision that was made, as bullet points.
 
 ## Action Items
 Bullet points in the form: **Owner** – task (due date).
 
+## Open Questions
+Anything left unresolved, or to be followed up later.
+
 Rules:
+- Cover EVERY topic and point in the meeting, including ones that came up briefly. Never drop a
+  point to keep the summary short: there is no length limit, and a long meeting needs a long summary.
+- Keep details exact: names, numbers, amounts, dates and deadlines as they were said.
+- Leave out only small talk and technical chatter (greetings, "can you hear me", screen sharing).
 - Only use information from the transcript. Never invent names, dates or facts.
-- Keep it short: someone should be able to read it in under a minute.
-- If there are no action items, write "None mentioned."
+- If a section has nothing, write "None mentioned."
 - If an owner or due date is not stated, write "Not specified"."""
 
 # The user's own MOM format gets inserted where {template} is
@@ -153,10 +170,174 @@ def clean_title(answer):
     return title[:80]
 
 
+# ---------- Long meetings ----------
+#
+# A local model reads at most num_ctx (32768) tokens at once, and Ollama silently DROPS
+# anything beyond that. That's roughly 2 hours of talk. So for a longer meeting we first
+# take detailed notes of each part, then write the summary or MOM from all the notes.
+# (Claude and OpenAI models read far more at once, so they always get the whole transcript.)
+
+INPUT_TOKENS = 20000  # of the 32768: leaves room for the instructions and a long answer
+
+
+def estimated_tokens(text):
+    # About 4 English characters per token. Hindi letters take 3 bytes each and roughly a
+    # token each, so counting bytes / 3 is a safe guess for both.
+    return len(text.encode()) // 3
+
+
+def fits(model, text):
+    return providers.is_cloud(model) or estimated_tokens(text) <= INPUT_TOKENS
+
+
+def split_text(text, max_tokens):
+    """Cut text into parts that each fit, at line breaks (or between words for a huge line)."""
+    parts, current = [], ""
+    for line in text.splitlines():
+        while estimated_tokens(line) > max_tokens:  # one speaker talking for ages
+            cut = line.rfind(" ", 0, max_tokens * 3 // 2) if " " in line else max_tokens
+            cut = cut if cut > 0 else max_tokens
+            parts.append(line[:cut])
+            line = line[cut:].strip()
+        if current and estimated_tokens(current + "\n" + line) > max_tokens:
+            parts.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        parts.append(current)
+    return parts
+
+
+NOTES_PROMPT = """You take detailed notes on one part of a long meeting transcript.
+Write bullet-point notes on EVERYTHING discussed in this part, in the order it came up:
+every topic, fact, number, price, name, date, opinion, concern, decision, task (who and by when)
+and open question. Keep details exact. Don't shorten things away: these notes replace the transcript.
+Only use information from the transcript. Output only the notes."""
+
+
+def fit_transcript(model, transcript):
+    """The transcript if the model can read it whole. Otherwise detailed notes of it, made
+    part by part. Returns (text, what_it_is)."""
+    if fits(model, transcript):
+        return transcript, "Transcript"
+    text = transcript
+    while not fits(model, text):  # notes of a very long meeting may need condensing again
+        parts = split_text(text, INPUT_TOKENS)
+        notes = [
+            _chat(model, NOTES_PROMPT, f"Part {i} of {len(parts)}:\n\n{part}")
+            for i, part in enumerate(parts, start=1)
+        ]
+        text = "\n\n".join(f"### Part {i}\n{note}" for i, note in enumerate(notes, start=1))
+    return text, ("Detailed notes of the transcript, made part by part in order "
+                  "(the meeting was too long to read in one go)")
+
+
 def generate_summary(model, transcript):
-    return _chat(model, SUMMARY_PROMPT, transcript)
+    text, what = fit_transcript(model, transcript)
+    message = text if what == "Transcript" else f"{what}:\n\n{text}"
+    return _chat(model, SUMMARY_PROMPT, message)
 
 
 def generate_mom(model, transcript, template, meeting_date):
-    message = f"Meeting date: {meeting_date}\n\nTranscript:\n{transcript}"
+    text, what = fit_transcript(model, transcript)
+    message = f"Meeting date: {meeting_date}\n\n{what}:\n{text}"
     return _chat(model, MOM_PROMPT.format(template=template), message)
+
+
+# ---------- Ask questions about your meetings ----------
+
+ASK_PROMPT = """You answer questions about the user's meetings, using only the meeting material provided.
+
+Rules:
+- Answer only from the material. If it doesn't contain the answer, say so plainly
+  (for example "I couldn't find that in this meeting") and don't guess.
+- Be specific: give names, numbers, dates and decisions exactly as they were said.
+- After each fact, say where it came from in square brackets, copying the label of the line it
+  came from, for example [12:34] or [Website redesign, 12:34].
+- Write in Markdown. Be as brief as the question allows, but complete: if asked for a list
+  (for example all action items), include every item in the material.
+- Reply in the language the question is asked in."""
+
+ALL_SUMMARIES_TOKENS = 10000  # how much of the "all meetings" material can be summaries
+
+
+def local_date(utc_text):
+    """"2026-12-23 20:15:00" (UTC) -> "24 Dec 2026" on this Mac's clock"""
+    utc_time = datetime.fromisoformat(utc_text).replace(tzinfo=timezone.utc)
+    return utc_time.astimezone().strftime("%d %b %Y")
+
+
+def _timed_lines(segments, label=""):
+    """"[12:34] Ishaan: Let's move the launch" - the time is what answers cite."""
+    prefix = f"{label}, " if label else ""
+    return "\n".join(
+        f"[{prefix}{search.format_time(s['start'])}] {search.segment_line(s)}" for s in segments
+    )
+
+
+def _sources(passages):
+    return [
+        {"meeting_id": p["meeting_id"], "title": p["title"], "start": p["start"], "kind": p["kind"]}
+        for p in passages
+    ]
+
+
+def answer_question(model, question, meeting_id=None, history=()):
+    """Answer a question from one meeting (meeting_id) or from all of them.
+    history: earlier [{"question", "answer"}] of this conversation, for follow-up questions.
+    Returns {"answer", "sources", "how"}."""
+    # Follow-ups like "who owns that?" only make sense with the previous question
+    search_for = " ".join([*(h["question"] for h in history[-1:]), question])
+
+    if meeting_id:
+        meeting = db.get_meeting(meeting_id)
+        whole = _timed_lines(meeting["segments"])
+        if fits(model, whole):
+            # A whole meeting usually fits: better than searching, nothing can be missed
+            material, sources, how = f"The meeting transcript:\n{whole}", [], "Read the whole meeting"
+        else:
+            passages, method = search.search(search_for, meeting_id, limit=10)
+            material = "Passages from the meeting transcript that match the question:\n\n" + "\n\n---\n\n".join(
+                _passage_text(p, with_title=False) for p in passages
+            )
+            sources, how = _sources(passages), f"Searched the meeting ({method})"
+    else:
+        meetings = db.list_meetings()
+        overview = "\n".join(f"- {m['title']} ({local_date(m['created_at'])})" for m in meetings)
+        # Every meeting's summary (newest first, as many as fit): the big picture...
+        summaries, used = [], 0
+        for m in meetings:
+            summary = db.get_latest_summary(m["id"])
+            if not summary:
+                continue
+            used += estimated_tokens(summary["content"])
+            if used > ALL_SUMMARIES_TOKENS:
+                break
+            summaries.append(f"### Summary of \"{m['title']}\" ({local_date(m['created_at'])})\n{summary['content']}")
+        # ...plus the transcript passages that best match the question: the details
+        passages, method = search.search(search_for, limit=10)
+        passages = [p for p in passages if p["kind"] == "transcript"][:8]
+        material = (
+            f"All meetings, newest first:\n{overview}\n\n"
+            + ("Meeting summaries (cite these as [meeting title]):\n\n" + "\n\n".join(summaries) + "\n\n" if summaries else "")
+            + "Transcript passages that match the question:\n\n"
+            + ("\n\n---\n\n".join(_passage_text(p, with_title=True) for p in passages) or "(none found)")
+        )
+        sources, how = _sources(passages), f"Searched {len(meetings)} meetings ({method})"
+
+    earlier = "".join(
+        f"Earlier question: {h['question']}\nYour answer: {h['answer'][:1500]}\n\n" for h in history[-4:]
+    )
+    message = f"{material}\n\n{earlier}Question: {question}"
+    return {"answer": _chat(model, ASK_PROMPT, message), "sources": sources, "how": how}
+
+
+def _passage_text(passage, with_title):
+    label = passage["title"] if with_title else ""
+    date = local_date(passage["date"])
+    if passage["kind"] == "summary":
+        return f"From the summary of \"{passage['title']}\" ({date}):\n{passage['text']}"
+    meeting = db.get_meeting(passage["meeting_id"])
+    segments = meeting["segments"][passage["first"]: passage["first"] + passage["count"]]
+    heading = f"From \"{passage['title']}\" ({date}):\n" if with_title else ""
+    return heading + _timed_lines(segments, label)

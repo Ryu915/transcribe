@@ -4,11 +4,18 @@ import { useState } from "react";
 // "actions" are optional buttons shown on the right of the title bar (e.g. Copy).
 // With a "collapseKey", clicking the title folds the card away, and it stays folded
 // next time (remembered in the browser under that key).
-function Panel({ title, accent = "#646669", actions, collapseKey, children }) {
+// "openRequest": change it (e.g. to a new number) to unfold the card from outside.
+function Panel({ title, accent = "#646669", actions, collapseKey, openRequest, children }) {
   const storageKey = `collapsed:${collapseKey}`;
   const [collapsed, setCollapsed] = useState(
     () => Boolean(collapseKey) && localStorage.getItem(storageKey) === "1"
   );
+  // React's way to react to a changed prop: compare with the last one seen, during render
+  const [seenOpenRequest, setSeenOpenRequest] = useState(openRequest);
+  if (openRequest !== seenOpenRequest) {
+    setSeenOpenRequest(openRequest);
+    setCollapsed(false);
+  }
 
   function toggle() {
     setCollapsed(!collapsed);

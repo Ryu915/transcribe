@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { getJson, postFile, postJson } from "./api";
+import AskPanel from "./components/AskPanel";
 import DocPanel from "./components/DocPanel";
 import MeetingHeader from "./components/MeetingHeader";
+import MeetingListItem from "./components/MeetingListItem";
 import ModelPicker from "./components/ModelPicker";
 import Panel from "./components/Panel";
 import ProvidersSettings from "./components/ProvidersSettings";
@@ -16,7 +18,7 @@ import { useToast } from "./toast";
 function App() {
   const toast = useToast();
 
-  // Which page the right-hand side shows: "new" (record / upload), "formats", "providers" or "meeting"
+  // Which page the right-hand side shows: "new" (record / upload), "ask", "formats", "providers" or "meeting"
   const [view, setView] = useState("new");
 
   const [file, setFile] = useState(null);
@@ -35,6 +37,10 @@ function App() {
   const [transcript, setTranscript] = useState(null);
   const [summary, setSummary] = useState(null);
   const [mom, setMom] = useState(null);
+  // A moment of a transcript to show, after clicking a citation like [12:34] in an answer
+  const [seekTarget, setSeekTarget] = useState(null); // { meetingId, seconds, request }
+  const transcriptRef = useRef(null);
+  const seekCountRef = useRef(0); // a new number per click, so clicking the same citation again still works
 
   // What's in progress. We store WHICH meeting is being worked on (not just true/false),
   // so "Writing summary..." only shows on that meeting, not on one you opened meanwhile.
@@ -166,6 +172,7 @@ function App() {
   }
 
   function handleDeleted(id) {
+    localStorage.removeItem(`ask:${id}`); // its chat goes too
     if (openMeetingIdRef.current === id) {
       openMeetingIdRef.current = null;
       setTranscript(null);
@@ -175,6 +182,20 @@ function App() {
     }
     loadMeetings();
   }
+
+  // Open a meeting at a moment of its transcript (seconds = null: just open it)
+  async function seek(meetingId, seconds) {
+    if (openMeetingIdRef.current !== meetingId || view !== "meeting") await openMeeting(meetingId);
+    if (seconds !== null) setSeekTarget({ meetingId, seconds, request: ++seekCountRef.current });
+  }
+
+  // After a seek, scroll the highlighted line into view
+  useEffect(() => {
+    if (!seekTarget) return;
+    transcriptRef.current
+      ?.querySelector(".segment.highlight")
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [seekTarget]);
 
   // Step 1: transcribe, then Step 2: summarize automatically.
   // Used for both uploaded files and live recordings.
@@ -260,6 +281,14 @@ function App() {
     }
   }
 
+  // The transcript line a citation pointed to: the last one starting at or before that time
+  let highlighted = -1;
+  if (transcript && seekTarget?.meetingId === transcript.id) {
+    transcript.segments.forEach((s, i) => {
+      if (Math.floor(s.start) <= seekTarget.seconds) highlighted = i;
+    });
+  }
+
   // What the "New meeting" item in the sidebar says is going on, if anything
   let newMeetingStatus = null;
   if (recordingStatus === "recording") newMeetingStatus = <span className="live">● rec</span>;
@@ -296,6 +325,12 @@ function App() {
               {newMeetingStatus}
             </button>
             <button
+              className={`nav-item ${view === "ask" ? "active" : ""}`}
+              onClick={() => setView("ask")}
+            >
+              <span>Ask your meetings</span>
+            </button>
+            <button
               className={`nav-item ${view === "formats" ? "active" : ""}`}
               onClick={() => setView("formats")}
             >
@@ -317,15 +352,15 @@ function App() {
           ) : (
             <ul className="meeting-list">
               {meetings.map((m) => (
-                <li key={m.id}>
-                  <button
-                    className={view === "meeting" && transcript?.id === m.id ? "selected" : ""}
-                    onClick={() => openMeeting(m.id)}
-                  >
-                    <span className="meeting-list-title">{m.title}</span>
-                    <span className="meeting-list-date">{formatDateTime(m.created_at)}</span>
-                  </button>
-                </li>
+                <MeetingListItem
+                  key={m.id}
+                  meeting={m}
+                  dateText={formatDateTime(m.created_at)}
+                  selected={view === "meeting" && transcript?.id === m.id}
+                  onOpen={() => openMeeting(m.id)}
+                  onRenamed={handleRenamed}
+                  onDeleted={handleDeleted}
+                />
               ))}
             </ul>
           )}
@@ -369,6 +404,16 @@ function App() {
               </Panel>
             )}
           </div>
+
+          {view === "ask" && (
+            <AskPanel
+              title="Ask your meetings"
+              meetingId={null}
+              meetings={meetings}
+              getModel={modelForRequest}
+              onSeek={seek}
+            />
+          )}
 
           {view === "formats" && <TemplateManager templates={templates} onChange={loadTemplates} />}
 
@@ -440,12 +485,28 @@ function App() {
                 }
               />
 
-              <Panel title="Transcript" accent="#646669" collapseKey="transcript">
+              <AskPanel
+                key={`ask-${transcript.id}`}
+                title="Ask about this meeting"
+                meetingId={transcript.id}
+                meetings={meetings}
+                getModel={modelForRequest}
+                onSeek={seek}
+                collapseKey="ask"
+              />
+
+              <Panel
+                title="Transcript"
+                accent="#646669"
+                collapseKey="transcript"
+                openRequest={seekTarget?.meetingId === transcript.id ? seekTarget.request : undefined}
+              >
+                <div ref={transcriptRef}>
                 {transcript.segments.length === 0 && (
                   <p className="muted">No speech was found in this recording.</p>
                 )}
                 {transcript.segments.map((s, i) => (
-                  <p key={i} className="segment">
+                  <p key={i} className={`segment ${i === highlighted ? "highlight" : ""}`}>
                     <span className="time">{formatTime(s.start)}</span>
                     {s.speaker && (
                       <span className={`speaker ${s.speaker === "Others" ? "others" : "me"}`}>
@@ -455,6 +516,7 @@ function App() {
                     {s.text}
                   </p>
                 ))}
+                </div>
               </Panel>
             </>
           )}
